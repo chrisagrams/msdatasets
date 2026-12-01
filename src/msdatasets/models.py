@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
@@ -34,7 +35,12 @@ class DatasetPart(BaseModel, frozen=True):
     part_index: int
     item_id: str
     filename: str
+    split: str
+    config: str | None = None
     num_indices: int
+    # Set once the part has been extracted on the server, else None.
+    sha256: str | None = None
+    size: int | None = None
     extract_url: str
     download_url: str
 
@@ -82,6 +88,18 @@ class TaskEvent(NotificationEvent):
 
     state: str
     error: str | None = None
+    # Storage key of the extracted part (``blobs/sha256/ab/cdef…``), once
+    # complete.  Its last two segments spell the part's sha256 digest.
+    cached_path: str | None = None
+
+    def digest(self) -> str | None:
+        """The sha256 hex digest of the extracted part, if known."""
+        if not self.cached_path:
+            return None
+        head, _, tail = self.cached_path.rpartition("/")
+        prefix = head.rpartition("/")[2]
+        digest = prefix + tail
+        return digest if re.fullmatch(r"[0-9a-f]{64}", digest) else None
 
     def is_terminal(self) -> bool:
         return self.state in ("complete", "failed")
@@ -112,7 +130,9 @@ class Manifest(BaseModel):
     """Parsed server manifest describing available dataset parts."""
 
     dataset_id: str
+    full_name: str
     dataset_name: str | None = None
+    revision: str
     total_parts: int
     parts: list[DatasetPart]
 
@@ -128,6 +148,8 @@ class Dataset:
     dataset_name: str | None
     cache_dir: Path
     files: list[Path] = field(default_factory=list)
+    full_name: str | None = None
+    revision: str | None = None
 
     def __len__(self) -> int:
         return len(self.files)

@@ -7,6 +7,7 @@ from msdatasets.download import (
     download_repo_dataset,
     load_dataset,
     load_repo_dataset,
+    verify_part,
 )
 from msdatasets.exceptions import DatasetNotFoundError, DownloadError, ExtractionError
 from msdatasets.hf import download_hf_dataset, load_hf_dataset
@@ -24,5 +25,6 @@ __all__ = [
     "load_dataset",
     "load_hf_dataset",
     "load_repo_dataset",
+    "verify_part",
     "__version__",
 ]

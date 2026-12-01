@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 from pathlib import Path
@@ -107,6 +108,32 @@ def _parse_hf_spec(dataset_id: str) -> tuple[str, list[str] | None] | None:
     return repo_id, filenames
 
 
+def verify_part(
+    path: Path, expected: str | None, store_as: StoreFormat = "mszx"
+) -> None:
+    """Check a downloaded dataset part against its expected sha256 digest.
+
+    *expected* is the hex digest the server reports for the part (the
+    manifest's ``sha256``, or the extraction task's result); ``None`` means
+    unknown and skips the check.  The digest covers the ``.mszx`` the
+    server serves, so only ``store_as="mszx"`` files can be checked.
+
+    On a mismatch the file is deleted, so the next download fetches it
+    again rather than trusting the cache, and `DownloadError` is raised.
+    """
+    if expected is None or store_as != "mszx":
+        return
+    with path.open("rb") as fh:
+        actual = hashlib.file_digest(fh, "sha256").hexdigest()
+    if actual != expected:
+        path.unlink(missing_ok=True)
+        raise DownloadError(
+            f"Checksum mismatch for {path.name}: expected sha256 {expected}, "
+            f"got {actual}"
+        )
+    log.debug("Verified sha256 of %s", path.name)
+
+
 def _import_torch_dataset() -> type[MSCompressDataset]:
     """Import MSCompressDataset, raising a helpful error if torch is missing."""
     try:
@@ -139,12 +166,16 @@ def download_part(
     dest = dest_dir / part.filename
     log.debug("Downloading %s via %s", part.filename, download_url)
 
-    async def _extract() -> None:
+    async def _extract() -> str | None:
         timeout = httpx.Timeout(10.0, read=None)
         async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
-            await ensure_extracted(client, part)
+            return await ensure_extracted(client, part)
 
-    asyncio.run(_extract())
+    expected = asyncio.run(_extract())
+
+    # mstransfer leaves an existing file alone under skip_existing; only
+    # verify bytes this call actually wrote.
+    reused = skip_existing and not force and dest.exists()
 
     result: Path = download_file(
         download_url,
@@ -153,6 +184,8 @@ def download_part(
         skip_existing=skip_existing,
         force=force,
     )
+    if not reused:
+        verify_part(result, expected, store_as)
     return result
 
 
@@ -239,8 +272,11 @@ class _RichBatchProgress:
 
 
 def download_dataset(
-    dataset_id: str,
+    name: str,
     *,
+    revision: str | None = None,
+    split: str | list[str] | None = None,
+    config: str | None = None,
     force_download: bool = False,
     show_progress: bool = True,
     max_workers: int = 4,
@@ -252,8 +288,16 @@ def download_dataset(
 
     Parameters
     ----------
-    dataset_id:
-        Server-side dataset identifier (UUID).
+    name:
+        Dataset name, ``namespace/slug`` (e.g. ``my-lab/my-dataset``).
+    revision:
+        A ref name (``main``, a tag such as ``v1.0``) or a revision hash.
+        Defaults to ``main`` on the server.
+    split:
+        Only download parts in this split (or any of these splits), e.g.
+        ``"train"``.
+    config:
+        Only download parts in this config.
     force_download:
         Re-download parts even if they already exist on disk.
     show_progress:
@@ -267,27 +311,43 @@ def download_dataset(
         On-disk format for downloaded parts.  Defaults to ``"mszx"`` (the
         raw archive shipped by the server).  Set to ``"msz"`` to extract
         the inner MSZ, or ``"mzml"`` to decompress fully to mzML.
-        Conversion is handled by mstransfer.
+        Conversion is handled by mstransfer.  Checksums are verified only
+        for ``"mszx"``, since the server's digest covers the archive.
     output_dir:
         Optional destination directory.  When set, files are written
-        directly here (no ``{dataset_id}`` subdir) and the cache root
-        from `get_dataset_dir` is bypassed.  Useful for one-off
-        downloads outside the shared cache.
+        directly here and the cache layout from `get_dataset_dir`
+        (``{namespace}/{slug}/{revision}``) is bypassed.  Useful for
+        one-off downloads outside the shared cache.
     """
-    log.info("Downloading dataset %s", dataset_id)
-    dataset_dir = output_dir if output_dir is not None else get_dataset_dir(dataset_id)
-    dataset_dir.mkdir(parents=True, exist_ok=True)
-    log.debug("Dataset directory: %s", dataset_dir)
+    log.info("Downloading dataset %s%s", name, f"@{revision}" if revision else "")
+    splits = [split] if isinstance(split, str) else split
 
-    async def _fetch_and_extract() -> tuple[Manifest, list[Path], list[DatasetPart]]:
+    async def _fetch_and_extract() -> tuple[
+        Manifest, Path, list[Path], list[DatasetPart], list[str | None]
+    ]:
         timeout = httpx.Timeout(10.0, read=None)
         async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
             manifest_ = await fetch_manifest(
-                dataset_id, filenames=filenames, client=client
+                name,
+                revision=revision,
+                split=splits,
+                config=config,
+                filenames=filenames,
+                client=client,
             )
 
+            # The cache is keyed by the resolved revision, which is only
+            # known once the server has answered.
+            dataset_dir_ = (
+                output_dir
+                if output_dir is not None
+                else get_dataset_dir(manifest_.full_name, manifest_.revision)
+            )
+            dataset_dir_.mkdir(parents=True, exist_ok=True)
+            log.debug("Dataset directory: %s", dataset_dir_)
+
             # Persist manifest locally for offline inspection
-            manifest_path = dataset_dir / "manifest.json"
+            manifest_path = dataset_dir_ / "manifest.json"
             manifest_path.write_text(manifest_.model_dump_json(indent=2))
 
             cached: list[Path] = []
@@ -298,7 +358,7 @@ def download_dataset(
             # --store-as triggers a re-download rather than using a stale
             # artifact in a different format.
             for part in manifest_.parts:
-                dest = dataset_dir / _target_filename(part.filename, store_as)
+                dest = dataset_dir_ / _target_filename(part.filename, store_as)
                 if dest.exists() and not force_download:
                     log.debug("Cached, skipping: %s", dest.name)
                     cached.append(dest)
@@ -307,19 +367,22 @@ def download_dataset(
 
             # For files that need to be downloaded,
             # ensure they are extracted and ready on the server.
+            digests: list[str | None] = []
             if to_download:
                 log.info(
                     "Downloading %d/%d part(s)",
                     len(to_download),
                     manifest_.total_parts,
                 )
-                await ensure_all_extracted(client, to_download)
+                digests = await ensure_all_extracted(client, to_download)
             else:
                 log.info("All %d part(s) already cached", manifest_.total_parts)
 
-            return manifest_, cached, to_download
+            return manifest_, dataset_dir_, cached, to_download, digests
 
-    manifest, files, parts_to_download = asyncio.run(_fetch_and_extract())
+    manifest, dataset_dir, files, parts_to_download, digests = asyncio.run(
+        _fetch_and_extract()
+    )
 
     # Download all ready files via mstransfer.
     if parts_to_download:
@@ -358,7 +421,14 @@ def download_dataset(
             raise DownloadError(
                 f"Failed to download {len(failed)} part(s): {names}"
             ) from failed[0].error
-        files.extend(r.response.path for r in results if r.response is not None)
+
+        # Results come back in request order, matching *digests*.
+        for result, expected in zip(results, digests, strict=True):
+            if result.response is None:
+                continue
+            if not result.response.skipped:
+                verify_part(result.response.path, expected, store_as)
+            files.append(result.response.path)
 
     # Ensure files are ordered by part_index.  `files` entries use the
     # target extension (set by mstransfer), so key the lookup by that name.
@@ -374,6 +444,8 @@ def download_dataset(
         dataset_name=manifest.dataset_name,
         cache_dir=dataset_dir,
         files=ordered_files,
+        full_name=manifest.full_name,
+        revision=manifest.revision,
     )
     log.info("Dataset ready: %d file(s) in %s", len(ds), dataset_dir)
     return ds
@@ -392,10 +464,11 @@ def download_repo_dataset(
 ) -> Dataset:
     """Trigger a repository import and download the resulting dataset.
 
-    Posts to ``/repositories/{source}/projects/{accession}/dataset`` to create
-    a dataset from a PRIDE or MassIVE project.  The endpoint is
+    Posts to ``/api/v1/repositories/{source}/projects/{accession}/dataset``
+    to create a dataset from a PRIDE or MassIVE project.  The endpoint is
     idempotent—calling it for an already-imported project returns the
-    existing dataset and job statuses.
+    existing dataset and job statuses.  The server names the dataset
+    ``{source}/{accession}`` and the latest import is on ``main``.
 
     Parameters
     ----------
@@ -422,6 +495,7 @@ def download_repo_dataset(
     console = Console(stderr=True)
 
     async def _import() -> str:
+        """Run the import; return the dataset's ``namespace/slug`` name."""
         timeout = httpx.Timeout(10.0, read=None)
         async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
             if show_progress:
@@ -447,12 +521,12 @@ def download_repo_dataset(
                 result = await trigger_repo_import(
                     source, accession, filenames=filenames, client=client
                 )
-            return result.dataset_id
+            return result.dataset_name
 
-    dataset_id = asyncio.run(_import())
+    full_name = asyncio.run(_import())
 
     return download_dataset(
-        dataset_id,
+        full_name,
         force_download=force_download,
         show_progress=show_progress,
         max_workers=max_workers,
@@ -506,6 +580,9 @@ def load_repo_dataset(
 def load_dataset(
     dataset_id: str,
     *,
+    revision: str | None = None,
+    split: str | list[str] | None = None,
+    config: str | None = None,
     force_download: bool = False,
     show_progress: bool = True,
     max_workers: int = 4,
@@ -531,9 +608,15 @@ def load_dataset(
     Parameters
     ----------
     dataset_id:
-        Server-side dataset identifier, or a repository specifier like
-        ``pride/PXD075509``, ``massive/MSV000078787``, or
+        Dataset name on the server (``namespace/slug``), or a repository
+        specifier like ``pride/PXD075509``, ``massive/MSV000078787``, or
         ``hf/<owner>/<repo>[file1.mszx,file2.mszx]``.
+    revision:
+        Server datasets only: a ref name (``main``, a tag) or revision hash.
+    split:
+        Server datasets only: load just this split (or these splits).
+    config:
+        Server datasets only: load just this config.
     force_download:
         Re-download parts even if they already exist on disk.
     show_progress:
@@ -561,6 +644,7 @@ def load_dataset(
         return load_hf_dataset(
             repo_id,
             filenames=filenames,
+            revision=revision,
             force_download=force_download,
             show_progress=show_progress,
             load_psms=load_psms,
@@ -587,6 +671,9 @@ def load_dataset(
 
     ds = download_dataset(
         dataset_id,
+        revision=revision,
+        split=split,
+        config=config,
         force_download=force_download,
         show_progress=show_progress,
         max_workers=max_workers,

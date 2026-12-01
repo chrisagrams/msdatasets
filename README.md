@@ -7,14 +7,16 @@
 A unified dataset framework for mass spectrometry.
 
 `msdatasets` is a Python client and CLI for downloading mass spectrometry
-datasets from the msdatasets server. Datasets are fetched by server UUID or
-by repository accession (PRIDE, MassIVE), cached on disk, and optionally
+datasets from the msdatasets server. Datasets are fetched by name
+(`namespace/slug`, at any revision) or by repository accession (PRIDE, MassIVE), cached on disk, and optionally
 loaded as a PyTorch `Dataset` for training pipelines.
 
 ## Features
 
-- Download by server UUID or by PRIDE / MassIVE accession — the server
-  imports and converts remote projects on demand
+- Download by dataset name (`namespace/slug`), pinned to a branch, tag or
+  revision and filtered by split, or by PRIDE / MassIVE accession — the
+  server imports and converts remote projects on demand
+- Downloads are checked against the server's sha256 digests
 - Choose the on-disk format per download: `mszx` (raw archive), `msz`
   (inner compressed MS data), or `mzml` (fully decompressed)
 - Parallel downloads with a live progress bar
@@ -35,8 +37,11 @@ pip install 'msdatasets[hf]'        # with HuggingFace Hub support
 ### CLI
 
 ```bash
-# By server UUID
-msdatasets download 550e8400-e29b-41d4-a716-446655440000
+# By dataset name (namespace/slug), from main
+msdatasets download my-lab/my-dataset
+
+# A tagged revision, train split only
+msdatasets download my-lab/my-dataset --revision v1.0 --split train
 
 # From a PRIDE project
 msdatasets download pride/PXD075509
@@ -57,9 +62,9 @@ msdatasets download 'hf/myorg/proteomics-bench[run_01.mszx,run_02.mszx]'
 ```python
 from msdatasets import download_dataset, download_repo_dataset
 
-# By UUID
-ds = download_dataset("550e8400-e29b-41d4-a716-446655440000")
-print(ds.dataset_name, len(ds), "files")
+# By name, pinned to a tag, train split only
+ds = download_dataset("my-lab/my-dataset", revision="v1.0", split="train")
+print(ds.full_name, ds.revision, len(ds), "files")
 for path in ds:
     ...
 
@@ -78,7 +83,7 @@ ds = download_repo_dataset(
 from msdatasets import load_dataset
 
 # Returns an mscompress.datasets.torch.MSCompressDataset.
-# Accepts UUIDs, repository specs, and HuggingFace specs.
+# Accepts dataset names, repository specs, and HuggingFace specs.
 dataset = load_dataset("pride/PXD075509[19HCD_3.mzML]")
 dataset = load_dataset("hf/myorg/proteomics-bench")
 ```

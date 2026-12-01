@@ -6,11 +6,12 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
 from typing import TypeVar
+from urllib.parse import quote
 
 import httpx
 from httpx_sse import aconnect_sse
 
-from msdatasets.config import get_api_url
+from msdatasets.config import API_V1, api_endpoint, get_api_url, parse_dataset_name
 from msdatasets.exceptions import DatasetNotFoundError, DownloadError, ExtractionError
 from msdatasets.models import (
     DatasetPart,
@@ -55,64 +56,98 @@ async def _iter_sse_events(
 
 
 async def fetch_manifest(
-    dataset_id: str,
+    name: str,
     *,
+    revision: str | None = None,
+    split: list[str] | None = None,
+    config: str | None = None,
     filenames: list[str] | None = None,
     client: httpx.AsyncClient,
 ) -> Manifest:
-    """Fetch and parse the manifest for *dataset_id* from the server."""
+    """Fetch and parse the manifest for the dataset *name* from the server.
 
-    # Construct the URL for the manifest endpoint
-    url = f"{get_api_url()}/datasets/{dataset_id}/manifest"
+    *name* is ``namespace/slug``.  *revision* is a ref name (``main``, a
+    tag) or a ``rev``; the server defaults to ``main``.  *split*, *config*
+    and *filenames* narrow the parts returned.
+    """
+    namespace, slug = parse_dataset_name(name)
+    url = api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}/manifest")
 
-    # Optionally query for specific filenames if provided
-    params = {"filenames": filenames} if filenames else None
-    log.debug("Fetching manifest from %s", url)
+    # Only send the filters that were asked for; the server applies defaults.
+    params: dict[str, str | list[str]] = {}
+    if revision:
+        params["revision"] = revision
+    if split:
+        params["split"] = split
+    if config:
+        params["config"] = config
+    if filenames:
+        params["filenames"] = filenames
+    log.debug("Fetching manifest from %s (%s)", url, params)
 
-    # Make the GET request to fetch the manifest
-    resp = await client.get(url, params=params)
+    resp = await client.get(url, params=params or None)
 
     if resp.status_code == 404:
-        raise DatasetNotFoundError(f"Dataset not found: {dataset_id}")
+        # The server 404s both for an unknown dataset and an unknown revision.
+        detail = _error_detail(resp)
+        if revision and detail and "Revision" in detail:
+            raise DatasetNotFoundError(f"Revision not found: {name}@{revision}")
+        raise DatasetNotFoundError(f"Dataset not found: {name}")
     if resp.status_code >= 400:
         raise DownloadError(
-            f"Server error {resp.status_code} fetching manifest for {dataset_id}"
+            f"Server error {resp.status_code} fetching manifest for {name}"
         )
 
     # Validate and parse the manifest JSON into a Manifest model
     manifest = Manifest.model_validate(resp.json())
     log.debug(
         "Manifest: %s (%d parts)",
-        manifest.dataset_name or dataset_id,
+        manifest.full_name,
         manifest.total_parts,
     )
     return manifest
 
 
-async def stream_task(client: httpx.AsyncClient, task_id: str) -> None:
-    """Stream SSE events for an extraction task until it reaches a terminal state."""
-    # Construct the URL for the task SSE endpoint
-    url = f"{get_api_url()}/tasks/{task_id}/stream"
+def _error_detail(resp: httpx.Response) -> str | None:
+    """The ``detail`` of a FastAPI error response, if it has one."""
+    try:
+        detail = resp.json().get("detail")
+    except (ValueError, AttributeError):
+        return None
+    return detail if isinstance(detail, str) else None
+
+
+async def stream_task(client: httpx.AsyncClient, task_id: str) -> str | None:
+    """Stream SSE events for an extraction task until it reaches a terminal state.
+
+    Returns the sha256 digest of the extracted part when the server reports
+    it, else ``None``.
+    """
+    url = api_endpoint(f"/tasks/{quote(task_id)}/stream")
     async for event_type, event in _iter_sse_events(client, "GET", url, TaskEvent):
         # Terminal events have no payload, so *event* is None and we can stop
         if event_type == "done" or event is None:
-            return
+            return None
         if event.state == "complete":
-            return
+            return event.digest()
         if event.state == "failed":
             raise ExtractionError(
                 f"Server extraction failed: {event.error or 'unknown error'}"
             )
         log.debug("Task %s: %s", task_id, event.state)
+    return None
 
 
-async def ensure_extracted(client: httpx.AsyncClient, part: DatasetPart) -> None:
+async def ensure_extracted(client: httpx.AsyncClient, part: DatasetPart) -> str | None:
     """Ensure a dataset part is extracted and ready for download.
 
     Hits the extraction endpoint.  If the server returns **204** the
     file is already cached.  If the server returns **202 Accepted**,
     the JSON payload is read to obtain the ``task_id`` and the task is
     streamed via SSE until extraction completes.
+
+    Returns the part's expected sha256 digest when known: from the
+    manifest for an already-extracted part, or from the finished task.
     """
     # Construct the URL for the extraction endpoint for this part
     url = f"{get_api_url()}{part.extract_url}"
@@ -123,16 +158,16 @@ async def ensure_extracted(client: httpx.AsyncClient, part: DatasetPart) -> None
     # Already extracted and ready
     if resp.status_code == 204:
         log.debug("Already extracted: %s", part.filename)
-        return
+        return part.sha256
 
     # Extraction queued, stream task events until complete
     if resp.status_code == 202:
         task_info = resp.json()
         task_id = task_info["task_id"]
         log.info("Extraction queued for %s (task %s)", part.filename, task_id)
-        await stream_task(client, task_id)
+        digest = await stream_task(client, task_id)
         log.debug("Extraction complete: %s", part.filename)
-        return
+        return digest
 
     # Handle errors
     if resp.status_code == 404:
@@ -144,9 +179,14 @@ async def ensure_extracted(client: httpx.AsyncClient, part: DatasetPart) -> None
 async def ensure_all_extracted(
     client: httpx.AsyncClient,
     parts: list[DatasetPart],
-) -> None:
-    """Ensure all parts are extracted, concurrently."""
-    await asyncio.gather(*(ensure_extracted(client, part) for part in parts))
+) -> list[str | None]:
+    """Ensure all parts are extracted, concurrently.
+
+    Returns each part's expected sha256 digest (or ``None``), in order.
+    """
+    return list(
+        await asyncio.gather(*(ensure_extracted(client, part) for part in parts))
+    )
 
 
 async def _stream_repo_import(
@@ -163,7 +203,7 @@ async def _stream_repo_import(
     progress ticks, and receives the full event (with ``bytes_downloaded``,
     ``total_bytes``, ``speed_bps`` populated during DOWNLOADING).
     """
-    url = f"{get_api_url()}/repositories/datasets/{result.dataset_id}/stream"
+    url = api_endpoint(f"/repositories/datasets/{quote(result.dataset_id)}/stream")
 
     # Seed from the initial POST response so the loop's completion check
     # covers every known job, even if the SSE stream never emits an event
@@ -272,7 +312,7 @@ async def _stream_repo_import(
             raise DownloadError(
                 "Repository import stream closed before all jobs completed "
                 f"({len(unfinished_ids)} still pending). "
-                "Inspect /repositories/imports to see the latest status."
+                f"Inspect {API_V1}/repositories/imports to see the latest status."
             )
 
 
@@ -287,7 +327,7 @@ async def trigger_repo_import(
 ) -> RepoDatasetResponse:
     """Trigger a repository import and wait until all jobs complete.
 
-    Posts to ``/repositories/{source}/projects/{accession}/dataset`` and
+    Posts to ``/api/v1/repositories/{source}/projects/{accession}/dataset`` and
     streams SSE events until all import jobs reach a terminal state.
 
     ``on_status`` fires once per status transition per job.
@@ -297,7 +337,9 @@ async def trigger_repo_import(
     Returns the final `RepoDatasetResponse`.
     """
     source = RepoSource(source)
-    url = f"{get_api_url()}/repositories/{source.value}/projects/{accession}/dataset"
+    url = api_endpoint(
+        f"/repositories/{source.value}/projects/{quote(accession)}/dataset"
+    )
     log.info("Triggering %s import for %s", source.value, accession)
 
     # Construct a request for a repository dataset import

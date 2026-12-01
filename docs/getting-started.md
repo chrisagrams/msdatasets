@@ -31,10 +31,13 @@ pip install 'msdatasets[hf]'
 
 ## Your first download
 
-### By server UUID
+### By dataset name
 
 ```bash
-msdatasets download 550e8400-e29b-41d4-a716-446655440000
+msdatasets download my-lab/my-dataset
+
+# Pin a tag (or branch, or revision hash) and pick a split
+msdatasets download my-lab/my-dataset --revision v1.0 --split train
 ```
 
 ### From a PRIDE project
@@ -56,7 +59,7 @@ msdatasets download hf/myorg/proteomics-bench
 msdatasets download 'hf/myorg/proteomics-bench[run_01.mszx,run_02.mszx]'
 ```
 
-By default files land in `~/.ms/datasets/{dataset_id}/` (or
+By default files land in `~/.ms/datasets/{namespace}/{slug}/{revision}/` (or
 `~/.ms/datasets/hf/<owner>/<repo>/` for HuggingFace specs). See
 [Usage › Caching](usage.md#caching) to change the behavior.
 
@@ -65,8 +68,8 @@ By default files land in `~/.ms/datasets/{dataset_id}/` (or
 ```python
 from msdatasets import download_dataset, download_repo_dataset
 
-# By UUID
-ds = download_dataset("550e8400-e29b-41d4-a716-446655440000")
+# By name
+ds = download_dataset("my-lab/my-dataset", revision="v1.0", split="train")
 
 # From a repository
 ds = download_repo_dataset(
@@ -85,7 +88,7 @@ To load a MSDataset as a PyTorch Dataset (requires `pip install 'msdatasets[torc
 ```python
 from msdatasets import load_dataset
 
-# load_dataset accepts UUIDs, repository specs, and HuggingFace specs
+# load_dataset accepts dataset names, repository specs, and HuggingFace specs
 dataset = load_dataset("pride/PXD075509[19HCD_3.mzML]")
 dataset = load_dataset("hf/myorg/proteomics-bench")
 ```
