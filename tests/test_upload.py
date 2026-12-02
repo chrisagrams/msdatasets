@@ -22,7 +22,7 @@ from msdatasets.exceptions import (
     DatasetNotFoundError,
     UploadError,
 )
-from msdatasets.upload import async_upload_dataset, upload_dataset
+from msdatasets.upload import UploadFile, async_upload_dataset, upload_dataset
 
 KEY = "msd_secretsecretsecret"
 BASE = "/api/v1/datasets/lab/ds"
@@ -229,15 +229,15 @@ def test_unknown_dataset(server: FakeServer, files: list[Path]) -> None:
 def test_file_changed_after_hashing_is_named_and_aborts(
     server: FakeServer, files: list[Path]
 ) -> None:
-    real_hash = upload_module._hash
+    real_hashed = UploadFile.hashed
 
-    def hash_then_change(file: Any, on_progress: Any = None) -> Any:
-        hashed = real_hash(file, on_progress)
+    def hash_then_change(file: UploadFile, on_progress: Any = None) -> UploadFile:
+        hashed = real_hashed(file, on_progress)
         if file.path.name == "b.mszx":
             make_mszx(file.path, b"changed")
         return hashed
 
-    with patch.object(upload_module, "_hash", hash_then_change):
+    with patch.object(UploadFile, "hashed", hash_then_change):
         with pytest.raises(UploadError, match="b.mszx"):
             run(server, "lab/ds", files, api_key=KEY)
     assert server.aborted

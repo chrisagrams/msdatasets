@@ -89,7 +89,7 @@ async def fetch_manifest(
 
     if resp.status_code == 404:
         # The server 404s both for an unknown dataset and an unknown revision.
-        detail = _error_detail(resp)
+        detail = error_detail(resp)
         if revision and detail and "Revision" in detail:
             raise DatasetNotFoundError(f"Revision not found: {name}@{revision}")
         raise DatasetNotFoundError(f"Dataset not found: {name}")
@@ -108,12 +108,19 @@ async def fetch_manifest(
     return manifest
 
 
-def _error_detail(resp: httpx.Response) -> str | None:
-    """The ``detail`` of a FastAPI error response, if it has one."""
+def error_detail(resp: httpx.Response) -> str | None:
+    """The ``detail`` of a FastAPI error response, if it has one.
+
+    A validation error's list of problems is joined into one string.
+    """
     try:
         detail = resp.json().get("detail")
     except (ValueError, AttributeError):
         return None
+    if isinstance(detail, list):
+        return "; ".join(
+            str(e.get("msg", e)) if isinstance(e, dict) else str(e) for e in detail
+        )
     return detail if isinstance(detail, str) else None
 
 

@@ -25,7 +25,7 @@ import hashlib
 import logging
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -41,6 +41,7 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 
+from msdatasets.client import error_detail
 from msdatasets.config import (
     api_endpoint,
     get_api_key,
@@ -71,14 +72,78 @@ _NO_TIMEOUT = httpx.Timeout(None, connect=10.0)
 
 
 @dataclass(frozen=True)
-class _File:
+class UploadFile:
+    """A file to upload, with the split and config it goes in.
+
+    ``sha256`` and ``size`` are set by :meth:`hashed`.
+    """
+
     path: Path
-    split: str
-    config: str | None
+    split: str = DEFAULT_SPLIT
+    config: str | None = None
     sha256: str = ""
     size: int = 0
 
+    @classmethod
+    def from_entry(
+        cls, entry: UploadEntry, split: str = DEFAULT_SPLIT, config: str | None = None
+    ) -> UploadFile:
+        """The file for one entry: a path (in *split* and *config*), or a
+        ``(path, split)`` / ``(path, split, config)`` tuple."""
+        if isinstance(entry, tuple):
+            file_config = entry[2] if len(entry) > 2 else config
+            return cls(Path(entry[0]), entry[1], file_config)
+        return cls(Path(entry), split, config)
+
+    @classmethod
+    def from_entries(
+        cls,
+        entries: Sequence[UploadEntry],
+        split: str = DEFAULT_SPLIT,
+        config: str | None = None,
+    ) -> list[UploadFile]:
+        """The files for *entries*, checking they exist, are ``.mszx`` and
+        have distinct names (the server keeps a session's files by name).
+
+        Raises ``ValueError`` otherwise.
+        """
+        if not entries:
+            raise ValueError("No files to upload")
+        files: list[UploadFile] = []
+        seen: dict[str, Path] = {}
+        for entry in entries:
+            file = cls.from_entry(entry, split, config)
+            path = file.path
+            if not path.is_file():
+                raise ValueError(f"Not a file: {path}")
+            if path.suffix != ".mszx":
+                raise ValueError(f"Only .mszx files can be uploaded: {path}")
+            key = path.name.casefold()
+            if key in seen:
+                raise ValueError(
+                    f"Two files are named {path.name}: {seen[key]} and {path}"
+                )
+            seen[key] = path
+            files.append(file)
+        return files
+
+    def hashed(self, on_progress: Callable[[int], None] | None = None) -> UploadFile:
+        """This file with its SHA-256 and size, read from disk.
+
+        *on_progress* is called with each chunk's length.
+        """
+        digest = hashlib.sha256()
+        size = 0
+        with self.path.open("rb") as f:
+            while chunk := f.read(_CHUNK):
+                digest.update(chunk)
+                size += len(chunk)
+                if on_progress is not None:
+                    on_progress(len(chunk))
+        return replace(self, sha256=digest.hexdigest(), size=size)
+
     def declaration(self) -> dict[str, Any]:
+        """How the upload session request declares this file."""
         body: dict[str, Any] = {
             "path": self.path.name,
             "split": self.split,
@@ -90,60 +155,6 @@ class _File:
         return body
 
 
-def _normalize(
-    entries: Sequence[UploadEntry], split: str, config: str | None
-) -> list[_File]:
-    """Turn *entries* into files, checking they exist, are ``.mszx`` and
-    have distinct names (the server keeps a session's files by name)."""
-    if not entries:
-        raise ValueError("No files to upload")
-    files: list[_File] = []
-    seen: dict[str, Path] = {}
-    for entry in entries:
-        if isinstance(entry, tuple):
-            path, file_split = Path(entry[0]), entry[1]
-            file_config = entry[2] if len(entry) > 2 else config
-        else:
-            path, file_split, file_config = Path(entry), split, config
-        if not path.is_file():
-            raise ValueError(f"Not a file: {path}")
-        if path.suffix != ".mszx":
-            raise ValueError(f"Only .mszx files can be uploaded: {path}")
-        key = path.name.casefold()
-        if key in seen:
-            raise ValueError(f"Two files are named {path.name}: {seen[key]} and {path}")
-        seen[key] = path
-        files.append(_File(path, file_split, file_config))
-    return files
-
-
-def _hash(file: _File, on_progress: Callable[[int], None] | None = None) -> _File:
-    digest = hashlib.sha256()
-    size = 0
-    with file.path.open("rb") as f:
-        while chunk := f.read(_CHUNK):
-            digest.update(chunk)
-            size += len(chunk)
-            if on_progress is not None:
-                on_progress(len(chunk))
-    return _File(file.path, file.split, file.config, digest.hexdigest(), size)
-
-
-def _detail(resp: httpx.Response) -> str:
-    """The server's explanation of an error response."""
-    try:
-        detail = resp.json().get("detail")
-    except (ValueError, AttributeError):
-        detail = None
-    if isinstance(detail, str):
-        return detail
-    if isinstance(detail, list):  # FastAPI validation errors
-        return "; ".join(
-            str(e.get("msg", e)) if isinstance(e, dict) else str(e) for e in detail
-        )
-    return f"HTTP {resp.status_code}"
-
-
 def _check(resp: httpx.Response, name: str, action: str) -> None:
     """Raise the right error for a failed response; return if it succeeded."""
     if resp.status_code == 401:
@@ -151,10 +162,11 @@ def _check(resp: httpx.Response, name: str, action: str) -> None:
             f"The server rejected the API key (revoked, expired or wrong) "
             f"while trying to {action} {name}."
         )
+    detail = error_detail(resp) or f"HTTP {resp.status_code}"
     if resp.status_code == 404:
-        raise DatasetNotFoundError(f"{_detail(resp)}: {name}")
+        raise DatasetNotFoundError(f"{detail}: {name}")
     if resp.status_code >= 400:
-        raise UploadError(f"Could not {action} {name}: {_detail(resp)}")
+        raise UploadError(f"Could not {action} {name}: {detail}")
 
 
 class _RichUploadProgress:
@@ -233,14 +245,14 @@ async def async_upload_dataset(
             "No API key: pass api_key= or set MS_API_KEY. Admin keys are "
             "minted by the server's operator."
         )
-    entries = _normalize(files, split, config)
+    entries = UploadFile.from_entries(files, split, config)
     headers = {"Authorization": f"Bearer {key}"}
     base = api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}")
 
     hashed = []
     for file in entries:
         on_progress = progress.hashing(file.path) if progress is not None else None
-        hashed.append(await asyncio.to_thread(_hash, file, on_progress))
+        hashed.append(await asyncio.to_thread(file.hashed, on_progress))
 
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=_TIMEOUT)
