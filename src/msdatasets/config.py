@@ -33,6 +33,14 @@ def get_api_url() -> str:
     return url
 
 
+def get_api_key(api_key: str | None = None) -> str | None:
+    """Return the admin API key for writes: *api_key*, else ``MS_API_KEY``.
+
+    ``None`` if neither is set.  The key is never logged.
+    """
+    return api_key or os.environ.get("MS_API_KEY") or None
+
+
 def api_endpoint(path: str) -> str:
     """Return the absolute URL of the versioned API route *path*.
 

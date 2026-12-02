@@ -34,6 +34,57 @@ msdatasets [-v | -vv] download <dataset_id>
 Exit codes: `0` on success, `1` on dataset/revision-not-found, invalid
 name, or download error, `2` on argparse errors.
 
+### `msdatasets upload`
+
+```
+msdatasets [-v | -vv] upload <dataset_id> FILE...
+                             [-m MESSAGE]
+                             [--split NAME]
+                             [--config NAME]
+                             [--workers N]
+                             [--no-progress]
+```
+
+Uploads `.mszx` files to a server dataset as a new revision. Needs an
+admin API key in `MS_API_KEY` (see [Uploading](#uploading)); there is no
+`--api-key` flag, so the key stays out of your shell history.
+
+| Flag               | Description                                                  |
+|--------------------|--------------------------------------------------------------|
+| `dataset_id`       | Dataset name, `namespace/slug`; the dataset must exist       |
+| `FILE...`          | `.mszx` files, with distinct names                           |
+| `-m, --message`    | Commit message of the revision                               |
+| `--split NAME`     | Split the files go in (default: `train`)                     |
+| `--config NAME`    | Config the files go in                                       |
+| `--workers N`      | Parallel uploads (default: `4`)                              |
+| `--no-progress`    | Suppress the hashing and upload progress bars                |
+
+Prints the new revision (`namespace/slug@rev`). Exit codes: `0` on
+success, `1` on a missing or rejected key, unknown dataset, invalid file or
+failed upload, `2` on argparse errors.
+
+## Uploading
+
+Writes need an **admin API key** (`msd_…`). Keys are minted on the server
+by its operator (`msdatasets-server keys create`); ask them for one, and
+set it as `MS_API_KEY`:
+
+```bash
+export MS_API_KEY=msd_...
+msdatasets upload my-lab/my-dataset run_01.mszx run_02.mszx -m "Add runs"
+msdatasets upload my-lab/my-dataset holdout.mszx --split test
+```
+
+An upload follows the server's upload-session flow: each file's SHA-256
+and size are computed locally, a session is opened declaring them, the
+files are sent with `mstransfer`, and the session is committed. The server
+checks every file against its declared hash before committing, so a file
+that changed after it was hashed is refused, by name. If anything fails,
+or you press Ctrl-C, before the commit, the session is aborted.
+
+The new revision is `main`'s files plus the uploaded ones; an uploaded
+file replaces a file of the same name in the same split and config.
+
 ## Dataset identifiers
 
 The `dataset_id` argument accepts these shapes:
@@ -110,6 +161,7 @@ subdirectory is added.
 | Variable            | Purpose                                      | Default                   |
 |---------------------|----------------------------------------------|---------------------------|
 | `MS_API_URL`        | Server base URL (without `/api/v1`)          | `https://datasets.lab.gy` |
+| `MS_API_KEY`        | Admin API key for uploads (`msd_…`)          | —                         |
 | `MS_DATASETS_CACHE` | Explicit cache directory                     | —                         |
 | `MS_HOME`           | Alternative cache root (`$MS_HOME/datasets`) | `~/.ms`                   |
 
@@ -213,9 +265,38 @@ open at once. Both default to the mscompress defaults.
 `store_as`; they download to the default cache as `.mszx` and hand the
 cache directory to `MSCompressDataset`.
 
+### `upload_dataset`
+
+Upload `.mszx` files to an existing dataset as a new revision and return
+the committed `Revision`:
+
+```python
+from msdatasets import upload_dataset
+
+rev = upload_dataset(
+    "my-lab/my-dataset",
+    [
+        "run_01.mszx",                      # in `split` (default "train")
+        ("holdout.mszx", "test"),           # (path, split)
+        ("ext.mszx", "test", "external"),   # (path, split, config)
+    ],
+    message="Add runs",
+    api_key=None,        # default: MS_API_KEY
+    show_progress=True,
+)
+print(rev.rev, rev.parent, rev.created_by)
+```
+
+`msdatasets.upload.async_upload_dataset` is the same, as a coroutine.
+
 ### Exceptions
 
 - `DatasetNotFoundError` — server returned 404 for the dataset or project.
 - `DownloadError` — network or server failure during download.
 - `ExtractionError` — server-side extraction task failed
   (subclass of `DownloadError`).
+- `AuthenticationError` — no API key, or the server rejected it (revoked,
+  expired or wrong). Raised before any file data is sent; never contains
+  the key.
+- `UploadError` — a transfer failed or the server refused the upload, with
+  the server's reason (e.g. which file's hash didn't match).

@@ -5,6 +5,7 @@ from __future__ import annotations
 import enum
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
@@ -124,6 +125,27 @@ class RepoImportEvent(NotificationEvent):
 
     def is_terminal(self) -> bool:
         return self.status in (RepoImportStatus.COMPLETE, RepoImportStatus.FAILED)
+
+
+class Revision(BaseModel):
+    """A committed revision of a server dataset, as `upload_dataset` returns it."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    rev: str
+    parent: str | None = None
+    message: str = ""
+    created_by: str | None = None
+    created_at: datetime
+    refs: list[str] = []
+
+
+class UploadSession(BaseModel):
+    """The server's answer to opening an upload session."""
+
+    upload_id: str
+    transfer_url: str
+    expires_at: datetime
 
 
 class Manifest(BaseModel):
