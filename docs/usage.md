@@ -41,6 +41,9 @@ msdatasets [-v | -vv] upload <dataset_id> FILE...
                              [-m MESSAGE]
                              [--split NAME]
                              [--config NAME]
+                             [--create [--name TEXT]
+                                       [--description TEXT]
+                                       [--card FILE]]
                              [--workers N]
                              [--no-progress]
 ```
@@ -51,17 +54,21 @@ admin API key in `MS_API_KEY` (see [Uploading](#uploading)); there is no
 
 | Flag               | Description                                                  |
 |--------------------|--------------------------------------------------------------|
-| `dataset_id`       | Dataset name, `namespace/slug`; the dataset must exist       |
+| `dataset_id`       | Dataset name, `namespace/slug`; must exist unless `--create` |
 | `FILE...`          | `.mszx` files, with distinct names                           |
 | `-m, --message`    | Commit message of the revision                               |
 | `--split NAME`     | Split the files go in (default: `train`)                     |
 | `--config NAME`    | Config the files go in                                       |
+| `--create`         | Create the dataset, empty, if it doesn't exist               |
+| `--name TEXT`      | Display name of a dataset made by `--create`                 |
+| `--description TEXT` | Description of a dataset made by `--create`                |
+| `--card FILE`      | Markdown card of a dataset made by `--create`                |
 | `--workers N`      | Parallel uploads (default: `4`)                              |
 | `--no-progress`    | Suppress the hashing and upload progress bars                |
 
 Prints the new revision (`namespace/slug@rev`). Exit codes: `0` on
-success, `1` on a missing or rejected key, unknown dataset, invalid file or
-failed upload, `2` on argparse errors.
+success, `1` on a missing or rejected key, unknown dataset or namespace,
+invalid file or failed upload, `2` on argparse errors.
 
 ## Uploading
 
@@ -73,6 +80,18 @@ set it as `MS_API_KEY`:
 export MS_API_KEY=msd_...
 msdatasets upload my-lab/my-dataset run_01.mszx run_02.mszx -m "Add runs"
 msdatasets upload my-lab/my-dataset holdout.mszx --split test
+```
+
+The dataset must exist. Pass `--create` (`create=True` in Python) to
+create it, with no files, when it doesn't; the upload then becomes its
+first revision with files. Creating is opt-in so a mistyped name fails
+instead of making a stray dataset. The namespace must already exist:
+namespaces are created by the server's operator. The dataset is checked,
+and created if need be, before any file is hashed or sent.
+
+```bash
+msdatasets upload my-lab/new-dataset run_01.mszx --create \
+    --name "New dataset" --description "Pilot runs" --card README.md
 ```
 
 An upload follows the server's upload-session flow: each file's SHA-256
@@ -267,8 +286,8 @@ cache directory to `MSCompressDataset`.
 
 ### `upload_dataset`
 
-Upload `.mszx` files to an existing dataset as a new revision and return
-the committed `Revision`:
+Upload `.mszx` files to a dataset as a new revision and return the
+committed `Revision`:
 
 ```python
 from msdatasets import upload_dataset
@@ -276,12 +295,16 @@ from msdatasets import upload_dataset
 rev = upload_dataset(
     "my-lab/my-dataset",
     [
-        "run_01.mszx",                      # in `split` (default "train")
-        ("holdout.mszx", "test"),           # (path, split)
-        ("ext.mszx", "test", "external"),   # (path, split, config)
+        "run_01.mszx",  # in `split` (default "train")
+        ("holdout.mszx", "test"),  # (path, split)
+        ("ext.mszx", "test", "external"),  # (path, split, config)
     ],
     message="Add runs",
-    api_key=None,        # default: MS_API_KEY
+    api_key=None,  # default: MS_API_KEY
+    create=False,  # True: create the dataset if it doesn't exist
+    dataset_name=None,  # name, description and card of a created dataset
+    description=None,
+    card_md=None,
     show_progress=True,
 )
 print(rev.rev, rev.parent, rev.created_by)
@@ -291,7 +314,9 @@ print(rev.rev, rev.parent, rev.created_by)
 
 ### Exceptions
 
-- `DatasetNotFoundError` — server returned 404 for the dataset or project.
+- `DatasetNotFoundError` — server returned 404 for the dataset or project;
+  for uploads, also a missing dataset without `create=True`, or a missing
+  namespace.
 - `DownloadError` — network or server failure during download.
 - `ExtractionError` — server-side extraction task failed
   (subclass of `DownloadError`).

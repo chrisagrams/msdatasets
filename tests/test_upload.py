@@ -52,6 +52,9 @@ class FakeServer:
         self.aborted = False
         self.commits = 0
         self.requests: list[httpx.Request] = []
+        self.exists = True
+        self.namespaces = {"lab"}
+        self.created: dict[str, Any] | None = None
         # Overrides: path suffix -> response factory.
         self.overrides: dict[str, Callable[[httpx.Request], httpx.Response]] = {}
 
@@ -66,6 +69,22 @@ class FakeServer:
         if request.method != "GET" and not authorized:
             return httpx.Response(401, json={"detail": "Invalid or missing API key"})
 
+        if request.method == "GET" and path == BASE:
+            if not self.exists:
+                return httpx.Response(404, json={"detail": "Dataset not found"})
+            return httpx.Response(200, json={"namespace": "lab", "slug": "ds"})
+        if request.method == "POST" and path == "/api/v1/datasets/":
+            body = json.loads(request.content)
+            if body["namespace"] not in self.namespaces:
+                return httpx.Response(
+                    404, json={"detail": f"Namespace {body['namespace']!r} not found"}
+                )
+            if self.exists:
+                return httpx.Response(409, json={"detail": "Dataset lab/ds exists"})
+            self.created, self.exists = body, True
+            return httpx.Response(200, json={"namespace": "lab", "slug": "ds"})
+        if not self.exists and path.startswith(BASE):
+            return httpx.Response(404, json={"detail": "Dataset not found"})
         if request.method == "POST" and path == f"{BASE}/uploads":
             body = json.loads(request.content)
             self.declared, self.message = body["files"], body["message"]
@@ -204,7 +223,7 @@ def test_rejected_key_raises_before_file_data_is_sent(
         run(server, "lab/ds", files, api_key="msd_wrongwrongwrong")
     assert "msd_wrong" not in str(info.value)
     assert server.received == {}
-    assert [r.url.path for r in server.requests] == [f"{BASE}/uploads"]
+    assert [r.url.path for r in server.requests] == [BASE, f"{BASE}/uploads"]
 
 
 def test_key_rejected_during_transfer_aborts(
@@ -218,11 +237,109 @@ def test_key_rejected_during_transfer_aborts(
     assert server.aborted
 
 
-def test_unknown_dataset(server: FakeServer, files: list[Path]) -> None:
+def test_unknown_dataset_fails_before_hashing(
+    server: FakeServer, files: list[Path]
+) -> None:
+    server.exists = False
+    with patch.object(UploadFile, "hashed") as hashed:
+        with pytest.raises(DatasetNotFoundError, match="lab/ds.*--create"):
+            run(server, "lab/ds", files, api_key=KEY)
+    hashed.assert_not_called()
+    assert [r.url.path for r in server.requests] == [BASE]
+
+
+def test_dataset_deleted_before_session_opens(
+    server: FakeServer, files: list[Path]
+) -> None:
     server.overrides["/uploads"] = lambda r: httpx.Response(
         404, json={"detail": "Dataset not found"}
     )
     with pytest.raises(DatasetNotFoundError, match="lab/ds"):
+        run(server, "lab/ds", files, api_key=KEY)
+
+
+def test_create_missing_dataset(server: FakeServer, files: list[Path]) -> None:
+    server.exists = False
+    revision = run(
+        server,
+        "lab/ds",
+        files,
+        api_key=KEY,
+        create=True,
+        dataset_name="DS",
+        description="runs",
+        card_md="# DS",
+    )
+    assert revision.rev == REV
+    assert server.created == {
+        "namespace": "lab",
+        "slug": "ds",
+        "name": "DS",
+        "description": "runs",
+        "card_md": "# DS",
+        "items": [],
+    }
+    create = next(r for r in server.requests if r.method == "POST")
+    assert create.headers["Authorization"] == f"Bearer {KEY}"
+    assert set(server.received) == {"a.mszx", "b.mszx"}
+
+
+def test_create_sends_only_given_fields(server: FakeServer, files: list[Path]) -> None:
+    server.exists = False
+    run(server, "lab/ds", files, api_key=KEY, create=True)
+    assert server.created == {"namespace": "lab", "slug": "ds", "items": []}
+
+
+def test_create_existing_dataset_does_not_post(
+    server: FakeServer, files: list[Path]
+) -> None:
+    assert run(server, "lab/ds", files, api_key=KEY, create=True).rev == REV
+    assert server.created is None
+    assert "/api/v1/datasets/" not in [r.url.path for r in server.requests]
+
+
+def test_create_conflict_is_success(server: FakeServer, files: list[Path]) -> None:
+    """A dataset created by someone else between the check and the create."""
+    server.exists = False
+
+    def created_concurrently(request: httpx.Request) -> httpx.Response:
+        server.exists = True
+        return httpx.Response(409, json={"detail": "Dataset lab/ds exists"})
+
+    server.overrides["/api/v1/datasets/"] = created_concurrently
+    assert run(server, "lab/ds", files, api_key=KEY, create=True).rev == REV
+    assert set(server.received) == {"a.mszx", "b.mszx"}
+
+
+def test_create_in_unknown_namespace(server: FakeServer, files: list[Path]) -> None:
+    server.exists = False
+    server.namespaces = set()
+    with patch.object(UploadFile, "hashed") as hashed:
+        with pytest.raises(DatasetNotFoundError, match="server's operator"):
+            run(server, "lab/ds", files, api_key=KEY, create=True)
+    hashed.assert_not_called()
+    assert server.received == {}
+
+
+def test_create_with_rejected_key(server: FakeServer, files: list[Path]) -> None:
+    server.exists = False
+    with pytest.raises(AuthenticationError, match="create lab/ds"):
+        run(server, "lab/ds", files, api_key="msd_wrongwrongwrong", create=True)
+    assert server.received == {}
+
+
+def test_create_refused(server: FakeServer, files: list[Path]) -> None:
+    server.exists = False
+    server.overrides["/api/v1/datasets/"] = lambda r: httpx.Response(
+        422, json={"detail": [{"msg": "String should match pattern"}]}
+    )
+    with pytest.raises(UploadError, match="Could not create lab/ds"):
+        run(server, "lab/ds", files, api_key=KEY, create=True)
+
+
+def test_lookup_failure(server: FakeServer, files: list[Path]) -> None:
+    server.overrides[BASE] = lambda r: httpx.Response(503, text="down")
+    with pytest.raises(UploadError, match="Could not look up lab/ds: HTTP 503"):
         run(server, "lab/ds", files, api_key=KEY)
 
 
@@ -373,3 +490,63 @@ def test_cli_upload_without_key(
 ) -> None:
     assert main(["upload", "lab/ds", str(files[0])]) == 1
     assert "No API key" in capsys.readouterr().err
+
+
+def test_cli_upload_create(
+    server: FakeServer,
+    files: list[Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(server.handler)
+    monkeypatch.setattr(
+        upload_module.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=transport, **kw),
+    )
+    monkeypatch.setenv("MS_API_KEY", KEY)
+    server.exists = False
+    card = tmp_path / "README.md"
+    card.write_text("# DS", encoding="utf-8")
+    argv = ["upload", "lab/ds", *map(str, files), "--no-progress", "--create"]
+    argv += ["--name", "DS", "--description", "runs", "--card", str(card)]
+    assert main(argv) == 0
+    assert f"lab/ds@{REV}" in capsys.readouterr().err
+    assert server.created == {
+        "namespace": "lab",
+        "slug": "ds",
+        "name": "DS",
+        "description": "runs",
+        "card_md": "# DS",
+        "items": [],
+    }
+
+
+def test_cli_upload_missing_dataset_mentions_create(
+    server: FakeServer,
+    files: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(server.handler)
+    monkeypatch.setattr(
+        upload_module.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=transport, **kw),
+    )
+    monkeypatch.setenv("MS_API_KEY", KEY)
+    server.exists = False
+    assert main(["upload", "lab/ds", str(files[0]), "--no-progress"]) == 1
+    assert "--create" in capsys.readouterr().err
+    assert server.created is None
+
+
+def test_cli_upload_missing_card(
+    files: list[Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["upload", "lab/ds", str(files[0]), "--create"]
+    assert main([*argv, "--card", str(tmp_path / "nope.md")]) == 1
+    assert "nope.md" in capsys.readouterr().err

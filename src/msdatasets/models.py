@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 from pydantic import BaseModel, ConfigDict
 
@@ -138,6 +138,38 @@ class Revision(BaseModel):
     created_by: str | None = None
     created_at: datetime
     refs: list[str] = []
+
+
+class DatasetCreateRequest(BaseModel):
+    """Request body for creating a server dataset.
+
+    `upload_dataset` creates datasets with no items; the upload is their
+    first revision with files.
+    """
+
+    namespace: str
+    slug: str
+    name: str | None = None
+    description: str | None = None
+    card_md: str | None = None
+    items: list[dict[str, Any]] = []
+
+
+class UploadFileDeclaration(BaseModel):
+    """A file declared when opening an upload session."""
+
+    path: str
+    split: str
+    config: str | None = None
+    sha256: str
+    size: int
+
+
+class UploadSessionRequest(BaseModel):
+    """Request body for opening an upload session."""
+
+    message: str = ""
+    files: list[UploadFileDeclaration]
 
 
 class UploadSession(BaseModel):

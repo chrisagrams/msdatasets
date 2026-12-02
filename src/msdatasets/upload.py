@@ -2,12 +2,14 @@
 
 Follows the server's upload-session flow:
 
-1. hash each file locally (SHA-256 and size);
-2. ``POST /api/v1/datasets/{namespace}/{slug}/uploads`` declares them and
+1. check the dataset exists (``GET /api/v1/datasets/{namespace}/{slug}``),
+   creating it empty with ``POST /api/v1/datasets/`` if ``create=True``;
+2. hash each file locally (SHA-256 and size);
+3. ``POST /api/v1/datasets/{namespace}/{slug}/uploads`` declares them and
    opens a session;
-3. the files go to the session's ``transfer_url`` through
+4. the files go to the session's ``transfer_url`` through
    ``mstransfer.client``;
-4. ``POST .../uploads/{upload_id}/commit`` verifies, indexes and commits
+5. ``POST .../uploads/{upload_id}/commit`` verifies, indexes and commits
    them (retried on network errors: it is idempotent).
 
 If anything fails, or the upload is interrupted, before the commit
@@ -53,7 +55,13 @@ from msdatasets.exceptions import (
     DatasetNotFoundError,
     UploadError,
 )
-from msdatasets.models import Revision, UploadSession
+from msdatasets.models import (
+    DatasetCreateRequest,
+    Revision,
+    UploadFileDeclaration,
+    UploadSession,
+    UploadSessionRequest,
+)
 
 log = logging.getLogger("msdatasets")
 
@@ -142,17 +150,15 @@ class UploadFile:
                     on_progress(len(chunk))
         return replace(self, sha256=digest.hexdigest(), size=size)
 
-    def declaration(self) -> dict[str, Any]:
+    def declaration(self) -> UploadFileDeclaration:
         """How the upload session request declares this file."""
-        body: dict[str, Any] = {
-            "path": self.path.name,
-            "split": self.split,
-            "sha256": self.sha256,
-            "size": self.size,
-        }
-        if self.config is not None:
-            body["config"] = self.config
-        return body
+        return UploadFileDeclaration(
+            path=self.path.name,
+            split=self.split,
+            config=self.config,
+            sha256=self.sha256,
+            size=self.size,
+        )
 
 
 def _check(resp: httpx.Response, name: str, action: str) -> None:
@@ -209,6 +215,41 @@ async def _abort(client: httpx.AsyncClient, url: str, headers: dict[str, str]) -
         log.warning("Could not abort upload session %s: %s", url, exc)
 
 
+async def _ensure_dataset(
+    client: httpx.AsyncClient,
+    name: str,
+    headers: dict[str, str],
+    create: DatasetCreateRequest | None,
+) -> None:
+    """Check the dataset *name* exists; if it doesn't, create it from
+    *create*, or raise `DatasetNotFoundError` if *create* is None."""
+    namespace, slug = parse_dataset_name(name)
+    resp = await client.get(api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}"))
+    if resp.status_code != 404:
+        _check(resp, name, "look up")
+        return
+    if create is None:
+        raise DatasetNotFoundError(
+            f"Dataset {name} doesn't exist. Pass create=True (--create on the "
+            f"command line) to create it."
+        )
+    resp = await client.post(
+        api_endpoint("/datasets/"),
+        json=create.model_dump(exclude_none=True),
+        headers=headers,
+    )
+    if resp.status_code == 409:
+        log.info("Dataset %s was created concurrently", name)
+        return
+    if resp.status_code == 404:
+        raise DatasetNotFoundError(
+            f"Namespace {namespace} doesn't exist, so {name} can't be created. "
+            f"Namespaces are created by the server's operator."
+        )
+    _check(resp, name, "create")
+    log.info("Created dataset %s", name)
+
+
 async def _commit(
     client: httpx.AsyncClient, url: str, headers: dict[str, str]
 ) -> httpx.Response:
@@ -233,6 +274,10 @@ async def async_upload_dataset(
     config: str | None = None,
     api_key: str | None = None,
     max_workers: int = 4,
+    create: bool = False,
+    dataset_name: str | None = None,
+    description: str | None = None,
+    card_md: str | None = None,
     progress: _RichUploadProgress | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> Revision:
@@ -249,17 +294,33 @@ async def async_upload_dataset(
     headers = {"Authorization": f"Bearer {key}"}
     base = api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}")
 
-    hashed = []
-    for file in entries:
-        on_progress = progress.hashing(file.path) if progress is not None else None
-        hashed.append(await asyncio.to_thread(file.hashed, on_progress))
+    new_dataset = (
+        DatasetCreateRequest(
+            namespace=namespace,
+            slug=slug,
+            name=dataset_name,
+            description=description,
+            card_md=card_md,
+        )
+        if create
+        else None
+    )
 
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=_TIMEOUT)
     try:
+        await _ensure_dataset(http, name, headers, new_dataset)
+
+        hashed = []
+        for file in entries:
+            on_progress = progress.hashing(file.path) if progress is not None else None
+            hashed.append(await asyncio.to_thread(file.hashed, on_progress))
+
         resp = await http.post(
             f"{base}/uploads",
-            json={"message": message, "files": [f.declaration() for f in hashed]},
+            json=UploadSessionRequest(
+                message=message, files=[f.declaration() for f in hashed]
+            ).model_dump(exclude_none=True),
             headers=headers,
         )
         _check(resp, name, "open an upload session for")
@@ -319,6 +380,10 @@ def upload_dataset(
     config: str | None = None,
     api_key: str | None = None,
     max_workers: int = 4,
+    create: bool = False,
+    dataset_name: str | None = None,
+    description: str | None = None,
+    card_md: str | None = None,
     show_progress: bool = False,
 ) -> Revision:
     """Upload MSZX files to the server dataset *name* as a new revision.
@@ -326,7 +391,8 @@ def upload_dataset(
     Parameters
     ----------
     name:
-        Dataset name, ``namespace/slug``.  The dataset must exist.
+        Dataset name, ``namespace/slug``.  The dataset must exist unless
+        *create* is set.
     files:
         ``.mszx`` files: paths, or ``(path, split)`` / ``(path, split,
         config)`` tuples.  Names must be distinct.  The revision is
@@ -341,6 +407,14 @@ def upload_dataset(
         are minted by the server's operator.
     max_workers:
         Number of parallel uploads.
+    create:
+        Create the dataset, with no files, if it doesn't exist.  Its
+        namespace must exist: namespaces are created by the server's
+        operator.  Off by default, so a mistyped name can't create a stray
+        dataset.
+    dataset_name, description, card_md:
+        Display name, description and Markdown card of a dataset created
+        by *create*; ignored if the dataset exists.
     show_progress:
         Show hashing and upload progress bars.
 
@@ -352,7 +426,8 @@ def upload_dataset(
         No key, or the server rejected it.  Raised before any file data is
         sent.
     DatasetNotFoundError
-        The dataset doesn't exist.
+        The dataset doesn't exist (and *create* isn't set), or its
+        namespace doesn't.  Raised before any file is hashed or sent.
     UploadError
         A transfer failed or the server refused the commit, e.g. because a
         file changed after it was hashed (the message names the file).
@@ -379,6 +454,10 @@ def upload_dataset(
                 config=config,
                 api_key=api_key,
                 max_workers=max_workers,
+                create=create,
+                dataset_name=dataset_name,
+                description=description,
+                card_md=card_md,
                 progress=callbacks,
             )
         )
