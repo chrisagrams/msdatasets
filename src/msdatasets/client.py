@@ -161,7 +161,6 @@ async def ensure_extracted(client: httpx.AsyncClient, part: DatasetPart) -> str 
     finished task.
     """
     if part.kind == "file":
-        log.debug("Whole archive, nothing to extract: %s", part.filename)
         return part.sha256
 
     # Construct the URL for the extraction endpoint for this part
