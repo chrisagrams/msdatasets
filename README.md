@@ -79,12 +79,14 @@ ds = download_repo_dataset(
 
 ### Uploading
 
-Admins push `.mszx` files to an existing dataset as a new revision, with an
-API key from the server's operator:
+Admins push `.mszx` files to a dataset as a new revision, with an API key
+from the server's operator. `--create` (`create=True`) creates the dataset
+if it doesn't exist yet; its namespace must exist:
 
 ```bash
 export MS_API_KEY=msd_...
 msdatasets upload my-lab/my-dataset run_01.mszx run_02.mszx -m "Add runs"
+msdatasets upload my-lab/new-dataset run_01.mszx --create --name "New dataset"
 ```
 
 ```python

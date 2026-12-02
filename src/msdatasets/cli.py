@@ -121,7 +121,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Upload .mszx files to a server dataset as a new revision",
         description=(
             "Upload .mszx files to a server dataset as a new revision. Needs "
-            "an admin API key in MS_API_KEY (ask the server's operator)."
+            "an admin API key in MS_API_KEY (ask the server's operator). The "
+            "dataset must exist unless --create is given."
         ),
     )
     up_parser.add_argument("dataset_id", help="Dataset name, e.g. 'my-lab/my-dataset'")
@@ -137,6 +138,36 @@ def main(argv: list[str] | None = None) -> int:
     )
     up_parser.add_argument(
         "--config", default=None, metavar="NAME", help="Config the files go in"
+    )
+    up_parser.add_argument(
+        "--create",
+        action="store_true",
+        default=False,
+        help=(
+            "Create the dataset, with no files, if it doesn't exist. Its "
+            "namespace must exist (namespaces are created by the server's "
+            "operator)"
+        ),
+    )
+    up_parser.add_argument(
+        "--name",
+        dest="dataset_name",
+        default=None,
+        metavar="TEXT",
+        help="Display name of a dataset made by --create",
+    )
+    up_parser.add_argument(
+        "--description",
+        default=None,
+        metavar="TEXT",
+        help="Description of a dataset made by --create",
+    )
+    up_parser.add_argument(
+        "--card",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="Markdown file with the card of a dataset made by --create",
     )
     up_parser.add_argument(
         "--workers",
@@ -268,6 +299,7 @@ def _cmd_upload(args: argparse.Namespace) -> int:
     """Handle the ``upload`` subcommand."""
     console = Console(stderr=True)
     try:
+        card_md = args.card.read_text(encoding="utf-8") if args.card else None
         revision = upload_dataset(
             args.dataset_id,
             args.files,
@@ -275,6 +307,10 @@ def _cmd_upload(args: argparse.Namespace) -> int:
             split=args.split,
             config=args.config,
             max_workers=args.workers,
+            create=args.create,
+            dataset_name=args.dataset_name,
+            description=args.description,
+            card_md=card_md,
             show_progress=not args.no_progress,
         )
     except (
@@ -282,6 +318,7 @@ def _cmd_upload(args: argparse.Namespace) -> int:
         DatasetNotFoundError,
         UploadError,
         ValueError,
+        OSError,
     ) as exc:
         console.print(f"[bold red]Error:[/] {exc}")
         return 1
