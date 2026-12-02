@@ -748,6 +748,13 @@ class TestEnsureExtractedDigest:
         client.get.assert_called_once_with(f"{API}/api/v1/datasets/lab/ds/parts/aaa")
 
     @pytest.mark.asyncio
+    async def test_whole_archive_is_not_extracted(self, make_part):
+        client = AsyncMock()
+        part = make_part(kind="file", sha256="f" * 64)
+        assert await ensure_extracted(client, part) == "f" * 64
+        client.get.assert_not_called()
+
+    @pytest.mark.asyncio
     @patch("msdatasets.client.stream_task", new_callable=AsyncMock)
     @patch("msdatasets.client.get_api_url", return_value=API)
     async def test_202_returns_task_digest(self, _api, mock_stream, make_part):

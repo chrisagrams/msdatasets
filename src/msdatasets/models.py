@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -34,7 +34,13 @@ class DatasetPart(BaseModel, frozen=True):
     """A single downloadable part of a dataset."""
 
     part_index: int
+    # "file": a stored archive, downloaded as is, never extracted.
+    # "extract": one item's spectra, extracted on request. Servers older
+    # than chrisagrams/msdatasets-server#108 send no kind: every part extracts.
+    kind: Literal["file", "extract"] = "extract"
     item_id: str
+    # Every item the part covers (one per member for a "file" part).
+    item_ids: list[str] = []
     filename: str
     split: str
     config: str | None = None
