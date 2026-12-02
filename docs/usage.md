@@ -4,6 +4,10 @@
 
 The `msdatasets` command is installed as a console script by the package.
 
+`msdatasets --version` (or `-V`) prints the installed version, along with
+the mscompress and mstransfer versions it runs against, e.g.
+`msdatasets 0.1.3 (mscompress 1.2.3, mstransfer 0.5.0)`.
+
 ### `msdatasets download`
 
 ```

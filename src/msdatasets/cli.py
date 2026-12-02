@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 from rich.console import Console
 
+from msdatasets import __version__
 from msdatasets.download import (
     _parse_hf_spec,
     _parse_repo_spec,
@@ -37,6 +39,16 @@ def main(argv: list[str] | None = None) -> int:
         action="count",
         default=0,
         help="Increase verbosity (-v for info, -vv for debug)",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=(
+            f"%(prog)s {__version__} "
+            f"(mscompress {version('mscompress')}, "
+            f"mstransfer {version('mstransfer')})"
+        ),
     )
     subparsers = parser.add_subparsers(dest="command")
 
