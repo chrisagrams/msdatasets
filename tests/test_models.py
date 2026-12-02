@@ -123,3 +123,16 @@ class TestTaskEventDigest:
     )
     def test_unknown_or_malformed(self, cached_path):
         assert TaskEvent(state="complete", cached_path=cached_path).digest() is None
+
+
+def test_part_kind_defaults_to_extract(make_part):
+    """Manifests from servers without ``kind`` read as extracted parts."""
+    part = make_part()
+    assert part.kind == "extract"
+    assert part.item_ids == []
+
+
+def test_part_kind_file(make_part):
+    part = make_part(kind="file", item_ids=["a", "b"])
+    assert part.kind == "file"
+    assert part.item_ids == ["a", "b"]

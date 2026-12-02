@@ -153,9 +153,16 @@ async def ensure_extracted(client: httpx.AsyncClient, part: DatasetPart) -> str 
     the JSON payload is read to obtain the ``task_id`` and the task is
     streamed via SSE until extraction completes.
 
+    A whole stored archive (``kind == "file"``) needs no extraction: its
+    digest is in the manifest, and the server is not asked.
+
     Returns the part's expected sha256 digest when known: from the
-    manifest for an already-extracted part, or from the finished task.
+    manifest for a whole archive or an already-extracted part, or from the
+    finished task.
     """
+    if part.kind == "file":
+        return part.sha256
+
     # Construct the URL for the extraction endpoint for this part
     url = f"{get_api_url()}{part.extract_url}"
     log.debug("Checking extraction status for %s", part.filename)
