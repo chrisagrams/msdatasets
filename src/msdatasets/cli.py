@@ -35,15 +35,39 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command")
 
     # --- download subcommand ---
-    dl_parser = subparsers.add_parser("download", help="Download a dataset by ID")
+    dl_parser = subparsers.add_parser("download", help="Download a dataset")
     dl_parser.add_argument(
         "dataset_id",
         help=(
-            "Dataset identifier: a UUID, a repository spec like "
+            "Dataset to download: a server dataset name like 'my-lab/my-dataset', "
+            "a repository spec like "
             "'pride/PXD075509' or 'massive/MSV000101460[file1.raw,file2.raw]', "
             "or a HuggingFace spec like "
             "'hf/<owner>/<repo>[file1.mszx,file2.mszx]'"
         ),
+    )
+    dl_parser.add_argument(
+        "-r",
+        "--revision",
+        default=None,
+        metavar="REV",
+        help=(
+            "Branch, tag or revision hash to download (default: main). "
+            "Not supported for pride/... and massive/... specs."
+        ),
+    )
+    dl_parser.add_argument(
+        "--split",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help=("Only download this split (repeat for several). Server datasets only."),
+    )
+    dl_parser.add_argument(
+        "--config",
+        default=None,
+        metavar="NAME",
+        help="Only download this config. Server datasets only.",
     )
     dl_parser.add_argument(
         "--force",
@@ -81,7 +105,8 @@ def main(argv: list[str] | None = None) -> int:
         metavar="DIR",
         help=(
             "Write files directly to DIR instead of the shared cache "
-            "(~/.ms/datasets/{id}).  No {dataset_id} subdir is created."
+            "(~/.ms/datasets/{namespace}/{slug}/{revision}).  "
+            "No subdirectories are created."
         ),
     )
 
@@ -130,12 +155,27 @@ def _cmd_download(args: argparse.Namespace) -> int:
         )
         return 1
 
+    if (hf_spec is not None or repo_spec is not None) and (args.split or args.config):
+        console.print(
+            "[bold red]Error:[/] --split and --config are only supported for "
+            "server datasets (namespace/slug)."
+        )
+        return 1
+
+    if repo_spec is not None and args.revision:
+        console.print(
+            "[bold red]Error:[/] --revision is not supported for pride/... and "
+            "massive/... specs; they always import onto main."
+        )
+        return 1
+
     try:
         if hf_spec is not None:
             repo_id, filenames = hf_spec
             ds = download_hf_dataset(
                 repo_id,
                 filenames=filenames,
+                revision=args.revision,
                 force_download=args.force,
                 show_progress=not args.no_progress,
                 output_dir=args.output,
@@ -155,20 +195,27 @@ def _cmd_download(args: argparse.Namespace) -> int:
         else:
             ds = download_dataset(
                 args.dataset_id,
+                revision=args.revision,
+                split=args.split,
+                config=args.config,
                 force_download=args.force,
                 show_progress=not args.no_progress,
                 max_workers=args.workers,
                 store_as=args.store_as,
                 output_dir=args.output,
             )
-    except DatasetNotFoundError:
-        console.print(f"[bold red]Error:[/] Dataset not found: {args.dataset_id}")
+    except DatasetNotFoundError as exc:
+        # The message says whether the dataset or the revision is missing.
+        message = str(exc) or f"Dataset not found: {args.dataset_id}"
+        console.print(f"[bold red]Error:[/] {message}")
         return 1
-    except DownloadError as exc:
+    except (DownloadError, ValueError) as exc:
         console.print(f"[bold red]Error:[/] {exc}")
         return 1
 
-    name = ds.dataset_name or ds.dataset_id
+    name = ds.full_name or ds.dataset_name or ds.dataset_id
+    if ds.revision:
+        name = f"{name}@{ds.revision}"
     console.print(f"[bold green]Done![/] {name}: {len(ds)} file(s) in {ds.cache_dir}")
     return 0
 

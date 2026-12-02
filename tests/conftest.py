@@ -85,13 +85,16 @@ def fake_sse_stream():
 
 SAMPLE_MANIFEST_DICT: dict[str, Any] = {
     "dataset_id": "550e8400-e29b-41d4-a716-446655440000",
+    "full_name": "test-lab/test-dataset",
     "dataset_name": "Test Dataset",
+    "revision": "abc123def456",
     "total_parts": 2,
     "parts": [
         {
             "part_index": 0,
             "item_id": "aaa",
             "filename": "sample_01.mszx",
+            "split": "train",
             "num_indices": 100,
             "extract_url": "/datasets/550e8400/parts/aaa",
             "download_url": "/transfer/files/aaa.mszx",
@@ -100,6 +103,7 @@ SAMPLE_MANIFEST_DICT: dict[str, Any] = {
             "part_index": 1,
             "item_id": "bbb",
             "filename": "sample_02.mszx",
+            "split": "train",
             "num_indices": 200,
             "extract_url": "/datasets/550e8400/parts/bbb",
             "download_url": "/transfer/files/bbb.mszx",
@@ -117,6 +121,7 @@ def make_part():
             "part_index": 0,
             "item_id": "aaa",
             "filename": "test.mszx",
+            "split": "train",
             "num_indices": 10,
             "extract_url": "/datasets/x/parts/aaa",
             "download_url": "/transfer/files/aaa.mszx",

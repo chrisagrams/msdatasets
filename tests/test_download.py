@@ -19,6 +19,7 @@ from msdatasets.download import (
     download_repo_dataset,
     load_dataset,
     load_repo_dataset,
+    verify_part,
 )
 from msdatasets.exceptions import DatasetNotFoundError, DownloadError
 from msdatasets.models import (
@@ -34,13 +35,16 @@ from msdatasets.models import (
 # Sample manifest dictionary for testing
 SAMPLE_MANIFEST_DICT = {
     "dataset_id": "550e8400-e29b-41d4-a716-446655440000",
+    "full_name": "test-lab/test-dataset",
     "dataset_name": "Test Dataset",
+    "revision": "abc123def456",
     "total_parts": 2,
     "parts": [
         {
             "part_index": 0,
             "item_id": "aaa",
             "filename": "sample_01.mszx",
+            "split": "train",
             "num_indices": 100,
             "extract_url": "/datasets/550e8400/parts/aaa",
             "download_url": "/transfer/files/aaa.mszx",
@@ -49,6 +53,7 @@ SAMPLE_MANIFEST_DICT = {
             "part_index": 1,
             "item_id": "bbb",
             "filename": "sample_02.mszx",
+            "split": "train",
             "num_indices": 200,
             "extract_url": "/datasets/550e8400/parts/bbb",
             "download_url": "/transfer/files/bbb.mszx",
@@ -63,12 +68,23 @@ def _make_part(**overrides):
         "part_index": 0,
         "item_id": "aaa",
         "filename": "test.mszx",
+        "split": "train",
         "num_indices": 10,
         "extract_url": "/datasets/x/parts/aaa",
         "download_url": "/transfer/files/aaa.mszx",
     }
     defaults.update(overrides)
     return DatasetPart(**defaults)
+
+
+def _no_digests() -> AsyncMock:
+    """Mock for `ensure_all_extracted`: every part extracted, no digest known."""
+    return AsyncMock(side_effect=lambda _client, parts: [None] * len(parts))
+
+
+def _no_digest() -> AsyncMock:
+    """Mock for `ensure_extracted`: the part is extracted, no digest known."""
+    return AsyncMock(return_value=None)
 
 
 def _ok(*paths: Path, skipped: bool = False) -> list[FileResult[DownloadResult]]:
@@ -158,7 +174,7 @@ class TestFetchManifest:
         mock_client = AsyncMock()
         mock_client.get.return_value = mock_response
 
-        m = await fetch_manifest("550e8400", client=mock_client)
+        m = await fetch_manifest("test-lab/test-dataset", client=mock_client)
         assert m.dataset_id == "550e8400-e29b-41d4-a716-446655440000"
         assert len(m.parts) == 2
 
@@ -171,7 +187,7 @@ class TestFetchManifest:
         mock_client.get.return_value = mock_response
 
         with pytest.raises(DatasetNotFoundError, match="not found"):
-            await fetch_manifest("bad-id", client=mock_client)
+            await fetch_manifest("test-lab/missing", client=mock_client)
 
     @pytest.mark.asyncio
     async def test_500_raises_download_error(self):
@@ -182,7 +198,7 @@ class TestFetchManifest:
         mock_client.get.return_value = mock_response
 
         with pytest.raises(DownloadError, match="500"):
-            await fetch_manifest("some-id", client=mock_client)
+            await fetch_manifest("test-lab/broken", client=mock_client)
 
 
 class TestEnsureExtracted:
@@ -254,7 +270,7 @@ class TestDownloadPart:
     """Tests for the download_part function."""
 
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
-    @patch("msdatasets.download.ensure_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_extracted", new_callable=_no_digest)
     @patch("msdatasets.download.download_file")
     def test_downloads_file(self, mock_dl_file, mock_ensure, mock_api_url, tmp_path):
         part = _make_part()
@@ -274,7 +290,7 @@ class TestDownloadPart:
         )
 
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
-    @patch("msdatasets.download.ensure_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_extracted", new_callable=_no_digest)
     @patch("msdatasets.download.download_file")
     def test_passes_skip_existing(
         self, mock_dl_file, mock_ensure, mock_api_url, tmp_path
@@ -293,7 +309,7 @@ class TestDownloadPart:
         )
 
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
-    @patch("msdatasets.download.ensure_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_extracted", new_callable=_no_digest)
     @patch("msdatasets.download.download_file")
     def test_passes_force(self, mock_dl_file, mock_ensure, mock_api_url, tmp_path):
         part = _make_part()
@@ -310,7 +326,7 @@ class TestDownloadPart:
         )
 
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
-    @patch("msdatasets.download.ensure_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_extracted", new_callable=_no_digest)
     @patch("msdatasets.download.download_file")
     def test_forwards_store_as(self, mock_dl_file, mock_ensure, mock_api_url, tmp_path):
         part = _make_part()
@@ -327,7 +343,7 @@ class TestDownloadPart:
         )
 
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
-    @patch("msdatasets.download.ensure_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_extracted", new_callable=_no_digest)
     @patch("msdatasets.download.download_file")
     def test_creates_dest_dir(self, mock_dl_file, mock_ensure, mock_api_url, tmp_path):
         part = _make_part()
@@ -345,7 +361,7 @@ class TestDownloadDataset:
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
     @patch("msdatasets.download.get_dataset_dir")
     @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
-    @patch("msdatasets.download.ensure_all_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_all_extracted", new_callable=_no_digests)
     @patch("msdatasets.download.download_batch")
     def test_downloads_all_parts(
         self, mock_batch, mock_ensure, mock_fetch, mock_dir, mock_api_url, tmp_path
@@ -378,7 +394,7 @@ class TestDownloadDataset:
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
     @patch("msdatasets.download.get_dataset_dir")
     @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
-    @patch("msdatasets.download.ensure_all_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_all_extracted", new_callable=_no_digests)
     @patch("msdatasets.download.download_batch")
     def test_skips_existing_files(
         self, mock_batch, mock_ensure, mock_fetch, mock_dir, mock_api_url, tmp_path
@@ -407,7 +423,7 @@ class TestDownloadDataset:
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
     @patch("msdatasets.download.get_dataset_dir")
     @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
-    @patch("msdatasets.download.ensure_all_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_all_extracted", new_callable=_no_digests)
     @patch("msdatasets.download.download_batch")
     def test_force_redownloads(
         self, mock_batch, mock_ensure, mock_fetch, mock_dir, mock_api_url, tmp_path
@@ -458,7 +474,7 @@ class TestDownloadDataset:
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
     @patch("msdatasets.download.get_dataset_dir")
     @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
-    @patch("msdatasets.download.ensure_all_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_all_extracted", new_callable=_no_digests)
     @patch("msdatasets.download.download_batch")
     def test_saves_manifest_json(
         self, mock_batch, mock_ensure, mock_fetch, mock_dir, mock_api_url, tmp_path
@@ -487,7 +503,7 @@ class TestDownloadDataset:
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
     @patch("msdatasets.download.get_dataset_dir")
     @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
-    @patch("msdatasets.download.ensure_all_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_all_extracted", new_callable=_no_digests)
     @patch("msdatasets.download.download_batch")
     def test_skipped_results_count_as_downloaded(
         self, mock_batch, mock_ensure, mock_fetch, mock_dir, mock_api_url, tmp_path
@@ -506,7 +522,7 @@ class TestDownloadDataset:
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
     @patch("msdatasets.download.get_dataset_dir")
     @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
-    @patch("msdatasets.download.ensure_all_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_all_extracted", new_callable=_no_digests)
     @patch("msdatasets.download.download_batch")
     def test_failed_part_raises_download_error(
         self, mock_batch, mock_ensure, mock_fetch, mock_dir, mock_api_url, tmp_path
@@ -536,7 +552,7 @@ class TestDownloadStoreAs:
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
     @patch("msdatasets.download.get_dataset_dir")
     @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
-    @patch("msdatasets.download.ensure_all_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_all_extracted", new_callable=_no_digests)
     @patch("msdatasets.download.download_batch")
     def test_forwards_store_as_and_orders_by_target_name(
         self,
@@ -597,7 +613,7 @@ class TestDownloadStoreAs:
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
     @patch("msdatasets.download.get_dataset_dir")
     @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
-    @patch("msdatasets.download.ensure_all_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_all_extracted", new_callable=_no_digests)
     @patch("msdatasets.download.download_batch")
     def test_mszx_on_disk_does_not_satisfy_mzml_request(
         self, mock_batch, mock_ensure, mock_fetch, mock_dir, mock_api_url, tmp_path
@@ -629,7 +645,7 @@ class TestDownloadOutputDir:
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
     @patch("msdatasets.download.get_dataset_dir")
     @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
-    @patch("msdatasets.download.ensure_all_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_all_extracted", new_callable=_no_digests)
     @patch("msdatasets.download.download_batch")
     def test_output_dir_bypasses_get_dataset_dir(
         self, mock_batch, mock_ensure, mock_fetch, mock_dir, mock_api_url, tmp_path
@@ -657,7 +673,7 @@ class TestDownloadOutputDir:
     @patch("msdatasets.download.get_api_url", return_value="https://api.example.com")
     @patch("msdatasets.download.get_dataset_dir")
     @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
-    @patch("msdatasets.download.ensure_all_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.ensure_all_extracted", new_callable=_no_digests)
     @patch("msdatasets.download.download_batch")
     def test_none_uses_default_cache_dir(
         self, mock_batch, mock_ensure, mock_fetch, mock_dir, mock_api_url, tmp_path
@@ -672,7 +688,8 @@ class TestDownloadOutputDir:
 
         ds = download_dataset("550e8400", show_progress=False)
 
-        mock_dir.assert_called_once_with("550e8400")
+        # Cached under the manifest's canonical name and resolved revision.
+        mock_dir.assert_called_once_with("test-lab/test-dataset", "abc123def456")
         assert ds.cache_dir == ds_dir
 
 
@@ -697,6 +714,9 @@ class TestLoadDataset:
 
         mock_download.assert_called_once_with(
             "abc-123",
+            revision=None,
+            split=None,
+            config=None,
             force_download=True,
             show_progress=False,
             max_workers=4,
@@ -810,7 +830,7 @@ class TestNullContext:
 def _repo_response(dataset_id="ds-xyz"):
     return RepoDatasetResponse(
         dataset_id=dataset_id,
-        dataset_name="Repo Dataset",
+        dataset_name="pride/PXD000001",
         source=RepoSource.PRIDE,
         accession="PXD000001",
         total_files=1,
@@ -879,7 +899,7 @@ class TestDownloadRepoDataset:
         assert "on_status" not in kwargs
 
         mock_download.assert_called_once_with(
-            "ds-xyz",
+            "pride/PXD000001",
             force_download=False,
             show_progress=False,
             max_workers=4,
@@ -979,7 +999,7 @@ class TestLoadRepoDataset:
         )
 
         mock_download.assert_called_once_with(
-            "ds-xyz",
+            "pride/PXD000001",
             force_download=False,
             show_progress=True,
             max_workers=4,
@@ -1079,6 +1099,7 @@ class TestLoadDatasetRouting:
         mock_load_hf.assert_called_once_with(
             "alice/bench",
             filenames=["a.mszx", "b.mszx"],
+            revision=None,
             force_download=False,
             show_progress=True,
             load_psms=False,
@@ -1097,3 +1118,191 @@ class TestLoadDatasetRouting:
         assert kwargs["load_psms"] is True
         assert kwargs["cache_bytes"] == 1024
         assert kwargs["max_open_files"] == 8
+
+
+def _sha(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+class TestDownloadVerification:
+    """Fresh downloads are checked against the server's sha256 digest."""
+
+    def _run(self, tmp_path, *, digests, contents, store_as="mszx", skipped=False):
+        ds_dir = tmp_path / "ds"
+        ds_dir.mkdir()
+        ext = {"mszx": ".mszx", "msz": ".msz", "mzml": ".mzML"}[store_as]
+        outputs = []
+        for i, data in enumerate(contents, start=1):
+            out = ds_dir / f"sample_0{i}{ext}"
+            out.write_bytes(data)
+            outputs.append(out)
+
+        with (
+            patch("msdatasets.download.get_api_url", return_value="https://x"),
+            patch("msdatasets.download.get_dataset_dir", return_value=ds_dir),
+            patch(
+                "msdatasets.download.fetch_manifest",
+                new_callable=AsyncMock,
+                return_value=Manifest.model_validate(SAMPLE_MANIFEST_DICT),
+            ),
+            patch(
+                "msdatasets.download.ensure_all_extracted",
+                new_callable=AsyncMock,
+                return_value=digests,
+            ),
+            patch(
+                "msdatasets.download.download_batch",
+                return_value=_ok(*outputs, skipped=skipped),
+            ),
+        ):
+            return download_dataset(
+                "test-lab/test-dataset",
+                show_progress=False,
+                store_as=store_as,
+                # Pre-written outputs must not count as cached.
+                force_download=True,
+            ), outputs
+
+    def test_matching_digests_pass(self, tmp_path):
+        ds, _ = self._run(
+            tmp_path, digests=[_sha(b"one"), _sha(b"two")], contents=[b"one", b"two"]
+        )
+        assert len(ds) == 2
+
+    def test_mismatch_raises_and_deletes(self, tmp_path):
+        with pytest.raises(DownloadError, match="Checksum mismatch for sample_02"):
+            _, outputs = self._run(
+                tmp_path,
+                digests=[_sha(b"one"), _sha(b"expected")],
+                contents=[b"one", b"corrupt"],
+            )
+        assert not (tmp_path / "ds" / "sample_02.mszx").exists()
+
+    def test_unknown_digest_is_not_checked(self, tmp_path):
+        ds, _ = self._run(tmp_path, digests=[None, None], contents=[b"a", b"b"])
+        assert len(ds) == 2
+
+    def test_converted_formats_are_not_checked(self, tmp_path):
+        # The digest covers the .mszx; an mzML conversion can't match it.
+        ds, _ = self._run(
+            tmp_path,
+            digests=[_sha(b"x"), _sha(b"y")],
+            contents=[b"converted-1", b"converted-2"],
+            store_as="mzml",
+        )
+        assert len(ds) == 2
+
+    def test_skipped_results_are_not_rechecked(self, tmp_path):
+        ds, _ = self._run(
+            tmp_path,
+            digests=[_sha(b"x"), _sha(b"y")],
+            contents=[b"old-1", b"old-2"],
+            skipped=True,
+        )
+        assert len(ds) == 2
+
+
+class TestDownloadDatasetRevisions:
+    """Revision, split and config reach the manifest; the cache is per revision."""
+
+    @patch("msdatasets.download.get_dataset_dir")
+    @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
+    def test_filters_forwarded_and_split_string_normalized(
+        self, mock_fetch, mock_dir, tmp_path
+    ):
+        mock_dir.return_value = tmp_path
+        manifest = Manifest.model_validate({**SAMPLE_MANIFEST_DICT, "parts": []})
+        manifest = manifest.model_copy(update={"total_parts": 0})
+        mock_fetch.return_value = manifest
+
+        ds = download_dataset(
+            "test-lab/test-dataset",
+            revision="v1.0",
+            split="train",
+            config="default",
+            show_progress=False,
+        )
+
+        kwargs = mock_fetch.call_args.kwargs
+        assert mock_fetch.call_args.args == ("test-lab/test-dataset",)
+        assert kwargs["revision"] == "v1.0"
+        assert kwargs["split"] == ["train"]
+        assert kwargs["config"] == "default"
+        # The resolved revision, not the requested ref, keys the cache.
+        mock_dir.assert_called_once_with("test-lab/test-dataset", "abc123def456")
+        assert ds.full_name == "test-lab/test-dataset"
+        assert ds.revision == "abc123def456"
+
+    def test_cache_layout_on_disk(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MS_DATASETS_CACHE", str(tmp_path))
+        manifest = Manifest.model_validate({**SAMPLE_MANIFEST_DICT, "parts": []})
+        with patch(
+            "msdatasets.download.fetch_manifest",
+            new_callable=AsyncMock,
+            return_value=manifest,
+        ):
+            ds = download_dataset("test-lab/test-dataset", show_progress=False)
+        expected = tmp_path / "test-lab" / "test-dataset" / "abc123def456"
+        assert ds.cache_dir == expected
+        assert (expected / "manifest.json").exists()
+
+
+class TestDownloadPartVerification:
+    @patch("msdatasets.download.get_api_url", return_value="https://x")
+    @patch("msdatasets.download.ensure_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.download_file")
+    def test_mismatch_raises(self, mock_dl, mock_ensure, _api, tmp_path):
+        out = tmp_path / "test.mszx"
+
+        def _write(*_a, **_k):
+            out.write_bytes(b"corrupt")
+            return out
+
+        mock_dl.side_effect = _write
+        mock_ensure.return_value = _sha(b"good")
+        with pytest.raises(DownloadError, match="Checksum mismatch"):
+            download_part(_make_part(), tmp_path)
+        assert not out.exists()
+
+    @patch("msdatasets.download.get_api_url", return_value="https://x")
+    @patch("msdatasets.download.ensure_extracted", new_callable=AsyncMock)
+    @patch("msdatasets.download.download_file")
+    def test_reused_file_not_checked(self, mock_dl, mock_ensure, _api, tmp_path):
+        out = tmp_path / "test.mszx"
+        out.write_bytes(b"from an earlier run")
+        mock_dl.return_value = out
+        mock_ensure.return_value = _sha(b"something else")
+        assert download_part(_make_part(), tmp_path, skip_existing=True) == out
+
+
+class TestVerifyPart:
+    """verify_part is public API: usable on files fetched by other means."""
+
+    def test_exported(self):
+        import msdatasets
+
+        assert msdatasets.verify_part is verify_part
+
+    def test_match(self, tmp_path):
+        f = tmp_path / "a.mszx"
+        f.write_bytes(b"data")
+        verify_part(f, _sha(b"data"))
+        assert f.exists()
+
+    def test_mismatch_deletes(self, tmp_path):
+        f = tmp_path / "a.mszx"
+        f.write_bytes(b"data")
+        with pytest.raises(DownloadError, match="Checksum mismatch for a.mszx"):
+            verify_part(f, _sha(b"other"))
+        assert not f.exists()
+
+    @pytest.mark.parametrize(
+        ("expected", "store_as"), [(None, "mszx"), ("0" * 64, "msz")]
+    )
+    def test_skipped(self, tmp_path, expected, store_as):
+        f = tmp_path / "a.mszx"
+        f.write_bytes(b"data")
+        verify_part(f, expected, store_as)
+        assert f.exists()

@@ -56,6 +56,9 @@ class TestDownloadCommand:
         assert result == 0
         mock_load.assert_called_once_with(
             "abc",
+            revision=None,
+            split=None,
+            config=None,
             force_download=False,
             show_progress=True,
             max_workers=4,
@@ -75,6 +78,9 @@ class TestDownloadCommand:
         main(["download", "abc", "--force"])
         mock_load.assert_called_once_with(
             "abc",
+            revision=None,
+            split=None,
+            config=None,
             force_download=True,
             show_progress=True,
             max_workers=4,
@@ -94,6 +100,9 @@ class TestDownloadCommand:
         main(["download", "abc", "--no-progress"])
         mock_load.assert_called_once_with(
             "abc",
+            revision=None,
+            split=None,
+            config=None,
             force_download=False,
             show_progress=False,
             max_workers=4,
@@ -264,6 +273,7 @@ class TestDownloadHfSpec:
         mock_hf.assert_called_once_with(
             "alice/bench",
             filenames=None,
+            revision=None,
             force_download=False,
             show_progress=True,
             output_dir=None,
@@ -281,6 +291,7 @@ class TestDownloadHfSpec:
         mock_hf.assert_called_once_with(
             "alice/bench",
             filenames=["a.mszx", "b.mszx"],
+            revision=None,
             force_download=False,
             show_progress=False,
             output_dir=None,
@@ -358,3 +369,59 @@ class TestMainVerboseFlag:
         )
         main(["-v", "download", "abc"])
         assert logging.getLogger("msdatasets").level == logging.INFO
+
+
+class TestDownloadRevisionFlags:
+    """--revision, --split and --config."""
+
+    @patch("msdatasets.cli.download_dataset")
+    def test_flags_forwarded(self, mock_dl, tmp_path, capsys):
+        mock_dl.return_value = Dataset(
+            dataset_id="id",
+            dataset_name="X",
+            cache_dir=tmp_path,
+            files=[],
+            full_name="lab/ds",
+            revision="abc123def456",
+        )
+        argv = ["download", "lab/ds", "-r", "v1.0", "--split", "train"]
+        argv += ["--split", "test", "--config", "default"]
+        assert main(argv) == 0
+        kwargs = mock_dl.call_args.kwargs
+        assert kwargs["revision"] == "v1.0"
+        assert kwargs["split"] == ["train", "test"]
+        assert kwargs["config"] == "default"
+        assert "lab/ds@abc123def456" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "extra", [["--split", "train"], ["--config", "c"], ["--revision", "v1"]]
+    )
+    @patch("msdatasets.cli.download_repo_dataset")
+    def test_rejected_for_repo_specs(self, mock_repo, extra):
+        assert main(["download", "pride/PXD000001", *extra]) == 1
+        mock_repo.assert_not_called()
+
+    @patch("msdatasets.cli.download_hf_dataset")
+    def test_split_rejected_for_hf_specs(self, mock_hf):
+        assert main(["download", "hf/alice/bench", "--split", "train"]) == 1
+        mock_hf.assert_not_called()
+
+    @patch("msdatasets.cli.download_hf_dataset")
+    def test_revision_forwarded_for_hf_specs(self, mock_hf, tmp_path):
+        mock_hf.return_value = Dataset(
+            dataset_id="alice/bench", dataset_name=None, cache_dir=tmp_path
+        )
+        assert main(["download", "hf/alice/bench", "--revision", "dev"]) == 0
+        assert mock_hf.call_args.kwargs["revision"] == "dev"
+
+    @patch("msdatasets.cli.download_dataset")
+    def test_invalid_name_returns_1(self, mock_dl, capsys):
+        mock_dl.side_effect = ValueError("Invalid dataset name 'abc'")
+        assert main(["download", "abc"]) == 1
+        assert "Invalid dataset name" in capsys.readouterr().err
+
+    @patch("msdatasets.cli.download_dataset")
+    def test_revision_not_found_message(self, mock_dl, capsys):
+        mock_dl.side_effect = DatasetNotFoundError("Revision not found: lab/ds@v9")
+        assert main(["download", "lab/ds", "-r", "v9"]) == 1
+        assert "Revision not found: lab/ds@v9" in capsys.readouterr().err

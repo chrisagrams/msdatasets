@@ -3,13 +3,13 @@
 A unified dataset framework for mass spectrometry.
 
 `msdatasets` is a Python client and CLI for downloading mass spectrometry
-datasets from the msdatasets server. Datasets are fetched by server UUID or
+datasets from the msdatasets server. Datasets are fetched by name or
 by repository accession (PRIDE, MassIVE), cached on disk, and optionally
 loaded as a PyTorch `Dataset` for training pipelines.
 
 ## Features
 
-- **Flexible sources.** Download by UUID, by PRIDE / MassIVE accession —
+- **Flexible sources.** Download by name (any revision or split), by PRIDE / MassIVE accession —
   the server imports and converts remote projects on demand — or by
   HuggingFace dataset repo (`hf/<owner>/<repo>`), which streams `.mszx`
   files directly from the Hub.

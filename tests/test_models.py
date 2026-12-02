@@ -99,9 +99,27 @@ class TestDatasetPartFrozen:
             part_index=0,
             item_id="id",
             filename="f.mszx",
+            split="train",
             num_indices=1,
             extract_url="/x",
             download_url="/y",
         )
         with pytest.raises(ValidationError):
             part.filename = "other.mszx"  # type: ignore[misc]
+
+
+class TestTaskEventDigest:
+    """TaskEvent.digest recovers the part's sha256 from ``cached_path``."""
+
+    DIGEST = "ab" + "c" * 62
+
+    def test_from_blob_key(self):
+        event = TaskEvent(state="complete", cached_path=f"blobs/sha256/ab/{'c' * 62}")
+        assert event.digest() == self.DIGEST
+
+    @pytest.mark.parametrize(
+        "cached_path",
+        [None, "", "blobs/sha256/ab/not-hex", "/some/local/path.mszx"],
+    )
+    def test_unknown_or_malformed(self, cached_path):
+        assert TaskEvent(state="complete", cached_path=cached_path).digest() is None
