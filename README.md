@@ -77,6 +77,22 @@ ds = download_repo_dataset(
 )
 ```
 
+### Uploading
+
+Admins push `.mszx` files to an existing dataset as a new revision, with an
+API key from the server's operator:
+
+```bash
+export MS_API_KEY=msd_...
+msdatasets upload my-lab/my-dataset run_01.mszx run_02.mszx -m "Add runs"
+```
+
+```python
+from msdatasets import upload_dataset
+
+rev = upload_dataset("my-lab/my-dataset", ["run_01.mszx"], message="Add run")
+```
+
 ### PyTorch
 
 ```python
@@ -111,6 +127,7 @@ version.
 | Environment variable | Purpose                                      | Default                   |
 |----------------------|----------------------------------------------|---------------------------|
 | `MS_API_URL`         | Server base URL                              | `https://datasets.lab.gy` |
+| `MS_API_KEY`         | Admin API key for uploads (`msd_…`)          | —                         |
 | `MS_DATASETS_CACHE`  | Explicit cache directory                     | —                         |
 | `MS_HOME`            | Alternative cache root (`$MS_HOME/datasets`) | `~/.ms`                   |
 

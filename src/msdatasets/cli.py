@@ -15,8 +15,14 @@ from msdatasets.download import (
     download_dataset,
     download_repo_dataset,
 )
-from msdatasets.exceptions import DatasetNotFoundError, DownloadError
+from msdatasets.exceptions import (
+    AuthenticationError,
+    DatasetNotFoundError,
+    DownloadError,
+    UploadError,
+)
 from msdatasets.hf import download_hf_dataset
+from msdatasets.upload import DEFAULT_SPLIT, upload_dataset
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -110,6 +116,42 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
 
+    up_parser = subparsers.add_parser(
+        "upload",
+        help="Upload .mszx files to a server dataset as a new revision",
+        description=(
+            "Upload .mszx files to a server dataset as a new revision. Needs "
+            "an admin API key in MS_API_KEY (ask the server's operator)."
+        ),
+    )
+    up_parser.add_argument("dataset_id", help="Dataset name, e.g. 'my-lab/my-dataset'")
+    up_parser.add_argument("files", nargs="+", type=Path, metavar="FILE")
+    up_parser.add_argument(
+        "-m", "--message", default="", help="Commit message of the revision"
+    )
+    up_parser.add_argument(
+        "--split",
+        default=DEFAULT_SPLIT,
+        metavar="NAME",
+        help=f"Split the files go in (default: {DEFAULT_SPLIT})",
+    )
+    up_parser.add_argument(
+        "--config", default=None, metavar="NAME", help="Config the files go in"
+    )
+    up_parser.add_argument(
+        "--workers",
+        type=int,
+        default=4,
+        metavar="N",
+        help="Number of parallel uploads (default: 4)",
+    )
+    up_parser.add_argument(
+        "--no-progress",
+        action="store_true",
+        default=False,
+        help="Disable the progress bars",
+    )
+
     args = parser.parse_args(argv)
 
     _configure_logging(args.verbose)
@@ -120,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "download":
         return _cmd_download(args)
+    if args.command == "upload":
+        return _cmd_upload(args)
 
     return 0
 
@@ -217,6 +261,34 @@ def _cmd_download(args: argparse.Namespace) -> int:
     if ds.revision:
         name = f"{name}@{ds.revision}"
     console.print(f"[bold green]Done![/] {name}: {len(ds)} file(s) in {ds.cache_dir}")
+    return 0
+
+
+def _cmd_upload(args: argparse.Namespace) -> int:
+    """Handle the ``upload`` subcommand."""
+    console = Console(stderr=True)
+    try:
+        revision = upload_dataset(
+            args.dataset_id,
+            args.files,
+            message=args.message,
+            split=args.split,
+            config=args.config,
+            max_workers=args.workers,
+            show_progress=not args.no_progress,
+        )
+    except (
+        AuthenticationError,
+        DatasetNotFoundError,
+        UploadError,
+        ValueError,
+    ) as exc:
+        console.print(f"[bold red]Error:[/] {exc}")
+        return 1
+    console.print(
+        f"[bold green]Done![/] {args.dataset_id}@{revision.rev}: "
+        f"{len(args.files)} file(s) committed"
+    )
     return 0
 
 

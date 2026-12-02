@@ -17,5 +17,6 @@ For task-oriented examples see the [Usage](usage.md) guide.
     options:
       members:
         - get_api_url
+        - get_api_key
         - get_cache_dir
         - get_dataset_dir
