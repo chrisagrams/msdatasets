@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
+from msdatasets import __version__
 from msdatasets.cli import _configure_logging, main
 from msdatasets.exceptions import DatasetNotFoundError, DownloadError
 from msdatasets.models import Dataset, RepoSource
@@ -28,6 +29,15 @@ class TestMain:
 
     def test_no_args_prints_help(self, capsys):
         assert main([]) == 0
+
+    @pytest.mark.parametrize("flag", ["--version", "-V"])
+    def test_version(self, flag, capsys):
+        with pytest.raises(SystemExit) as exc:
+            main([flag])
+        assert exc.value.code == 0
+        out = capsys.readouterr().out
+        assert out.startswith(f"msdatasets {__version__} (mscompress ")
+        assert ", mstransfer " in out
 
     def test_download_requires_dataset_id(self):
         # argparse exits with code 2 for missing required args
