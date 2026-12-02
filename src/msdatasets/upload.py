@@ -55,7 +55,13 @@ from msdatasets.exceptions import (
     DatasetNotFoundError,
     UploadError,
 )
-from msdatasets.models import Revision, UploadSession
+from msdatasets.models import (
+    DatasetCreateRequest,
+    Revision,
+    UploadFileDeclaration,
+    UploadSession,
+    UploadSessionRequest,
+)
 
 log = logging.getLogger("msdatasets")
 
@@ -144,17 +150,15 @@ class UploadFile:
                     on_progress(len(chunk))
         return replace(self, sha256=digest.hexdigest(), size=size)
 
-    def declaration(self) -> dict[str, Any]:
+    def declaration(self) -> UploadFileDeclaration:
         """How the upload session request declares this file."""
-        body: dict[str, Any] = {
-            "path": self.path.name,
-            "split": self.split,
-            "sha256": self.sha256,
-            "size": self.size,
-        }
-        if self.config is not None:
-            body["config"] = self.config
-        return body
+        return UploadFileDeclaration(
+            path=self.path.name,
+            split=self.split,
+            config=self.config,
+            sha256=self.sha256,
+            size=self.size,
+        )
 
 
 def _check(resp: httpx.Response, name: str, action: str) -> None:
@@ -215,25 +219,23 @@ async def _ensure_dataset(
     client: httpx.AsyncClient,
     name: str,
     headers: dict[str, str],
-    *,
-    create: bool,
-    fields: dict[str, str],
+    create: DatasetCreateRequest | None,
 ) -> None:
-    """Check the dataset *name* exists; if it doesn't, create it with no
-    items when *create* is set, else raise `DatasetNotFoundError`."""
+    """Check the dataset *name* exists; if it doesn't, create it from
+    *create*, or raise `DatasetNotFoundError` if *create* is None."""
     namespace, slug = parse_dataset_name(name)
     resp = await client.get(api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}"))
     if resp.status_code != 404:
         _check(resp, name, "look up")
         return
-    if not create:
+    if create is None:
         raise DatasetNotFoundError(
             f"Dataset {name} doesn't exist. Pass create=True (--create on the "
             f"command line) to create it."
         )
     resp = await client.post(
         api_endpoint("/datasets/"),
-        json={"namespace": namespace, "slug": slug, **fields, "items": []},
+        json=create.model_dump(exclude_none=True),
         headers=headers,
     )
     if resp.status_code == 409:
@@ -292,20 +294,22 @@ async def async_upload_dataset(
     headers = {"Authorization": f"Bearer {key}"}
     base = api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}")
 
-    fields = {
-        k: v
-        for k, v in (
-            ("name", dataset_name),
-            ("description", description),
-            ("card_md", card_md),
+    new_dataset = (
+        DatasetCreateRequest(
+            namespace=namespace,
+            slug=slug,
+            name=dataset_name,
+            description=description,
+            card_md=card_md,
         )
-        if v is not None
-    }
+        if create
+        else None
+    )
 
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=_TIMEOUT)
     try:
-        await _ensure_dataset(http, name, headers, create=create, fields=fields)
+        await _ensure_dataset(http, name, headers, new_dataset)
 
         hashed = []
         for file in entries:
@@ -314,7 +318,9 @@ async def async_upload_dataset(
 
         resp = await http.post(
             f"{base}/uploads",
-            json={"message": message, "files": [f.declaration() for f in hashed]},
+            json=UploadSessionRequest(
+                message=message, files=[f.declaration() for f in hashed]
+            ).model_dump(exclude_none=True),
             headers=headers,
         )
         _check(resp, name, "open an upload session for")
