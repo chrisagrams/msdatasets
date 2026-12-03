@@ -17,3 +17,17 @@ def test_import():
     import msdatasets
 
     assert msdatasets is not None
+
+
+def test_async_api_exported():
+    """The async variants are importable from the package root."""
+    for name in (
+        "async_download_dataset",
+        "async_download_repo_dataset",
+        "async_get_manifest",
+        "async_load_dataset",
+        "async_load_repo_dataset",
+        "async_upload_dataset",
+    ):
+        assert name in msdatasets.__all__
+        assert callable(getattr(msdatasets, name))

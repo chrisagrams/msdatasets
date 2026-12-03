@@ -2,7 +2,8 @@
 
 ## Installation
 
-Install the base package from PyPI:
+msdatasets requires Python 3.11.5 or newer. Install the base package from
+PyPI:
 
 ```bash
 pip install msdatasets
@@ -30,10 +31,23 @@ pip install 'msdatasets[hf]'
 
 ## Your first download
 
-### By server UUID
+### By dataset name
 
 ```bash
-msdatasets download 550e8400-e29b-41d4-a716-446655440000
+msdatasets download my-lab/my-dataset
+
+# Pin a tag (or branch, or revision hash) and pick a split
+msdatasets download my-lab/my-dataset --revision v1.0 --split train
+```
+
+### Only some runs
+
+`msdatasets ls` shows a dataset's parts and the runs (members) each archive
+holds; `--member` downloads just those runs:
+
+```bash
+msdatasets ls my-lab/my-dataset
+msdatasets download my-lab/my-dataset --member yeast --member human
 ```
 
 ### From a PRIDE project
@@ -55,7 +69,7 @@ msdatasets download hf/myorg/proteomics-bench
 msdatasets download 'hf/myorg/proteomics-bench[run_01.mszx,run_02.mszx]'
 ```
 
-By default files land in `~/.ms/datasets/{dataset_id}/` (or
+By default files land in `~/.ms/datasets/{namespace}/{slug}/{revision}/` (or
 `~/.ms/datasets/hf/<owner>/<repo>/` for HuggingFace specs). See
 [Usage › Caching](usage.md#caching) to change the behavior.
 
@@ -64,8 +78,8 @@ By default files land in `~/.ms/datasets/{dataset_id}/` (or
 ```python
 from msdatasets import download_dataset, download_repo_dataset
 
-# By UUID
-ds = download_dataset("550e8400-e29b-41d4-a716-446655440000")
+# By name
+ds = download_dataset("my-lab/my-dataset", revision="v1.0", split="train")
 
 # From a repository
 ds = download_repo_dataset(
@@ -84,25 +98,21 @@ To load a MSDataset as a PyTorch Dataset (requires `pip install 'msdatasets[torc
 ```python
 from msdatasets import load_dataset
 
-# load_dataset accepts UUIDs, repository specs, and HuggingFace specs
+# load_dataset accepts dataset names, repository specs, and HuggingFace specs
 dataset = load_dataset("pride/PXD075509[19HCD_3.mzML]")
 dataset = load_dataset("hf/myorg/proteomics-bench")
 ```
 
-Pass `load_annotations=[...]` to fetch PSMs alongside spectra. With it set,
-each `dataset[i]` yields `(mz, intensity, annotations_dict)` instead of
-`(mz, intensity)`:
+Pass `load_psms=True` to fetch PSMs alongside spectra. With it set, each
+`dataset[i]` yields `(mz, intensity, psms)` instead of `(mz, intensity)`,
+where `psms` is a list of PSM row dicts from the archive's stored mzTab
+tables:
 
 ```python
-from mscompress.types import AnnotationFormat
 from msdatasets import load_dataset
 
-dataset = load_dataset(
-    "hf/myorg/proteomics-bench",
-    load_annotations=[AnnotationFormat.PERCOLATOR_TSV],
-)
-mz, intensity, annotations = dataset[0]
-psms = annotations.get(AnnotationFormat.PERCOLATOR_TSV, [])
+dataset = load_dataset("hf/myorg/proteomics-bench", load_psms=True)
+mz, intensity, psms = dataset[0]  # psms: list[dict], one per PSM on that scan
 ```
 
 ## Pointing at a different server
@@ -119,9 +129,11 @@ Or in Python, before importing the download functions:
 
 ```python
 import os
+
 os.environ["MS_API_URL"] = "http://localhost:8000"
 
 from msdatasets import download_dataset
+
 ...
 ```
 
@@ -148,5 +160,5 @@ uv run pytest
 Serve the docs locally:
 
 ```bash
-uv run mkdocs serve
+uv run zensical serve
 ```
