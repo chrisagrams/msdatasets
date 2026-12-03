@@ -66,6 +66,8 @@ plugins:
           - getting-started.md
         Usage:
           - usage.md
+        Examples:
+          - examples/denovo_nine_species_yeast.md
         API reference:
           - api.md
 
@@ -73,6 +75,8 @@ nav:
   - Home: index.md
   - Getting Started: getting-started.md
   - Usage: usage.md
+  - Examples:
+      - De novo evaluation (nine-species yeast): examples/denovo_nine_species_yeast.md
   - API Reference: api.md
 
 extra:
