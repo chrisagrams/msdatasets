@@ -72,6 +72,9 @@ print(ds.full_name, ds.revision, len(ds), "files")
 for path in ds:
     ...
 
+# Only some runs (members) of the dataset
+ds = download_dataset("my-lab/my-dataset", member=["yeast", "human"])
+
 # By PRIDE accession (filename subset, stored as mzML)
 ds = download_repo_dataset(
     "pride",
