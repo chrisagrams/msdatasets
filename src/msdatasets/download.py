@@ -7,7 +7,7 @@ import hashlib
 import logging
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from mscompress.datasets.torch import MSCompressDataset
@@ -240,31 +240,30 @@ class _RichImportProgress:
 
         task_id = self._tasks.get(event.job_id)
         if task_id is None:
-            task_id = self._progress.add_task(
-                description,
-                total=event.total_bytes,
-                start=event.status == RepoImportStatus.DOWNLOADING,
-            )
+            task_id = self._progress.add_task(description, start=False, total=None)
             self._tasks[event.job_id] = task_id
-
         task = self._progress.tasks[task_id]
-        update_kwargs: dict[str, Any] = {"description": description}
 
         # Content-Length may only show up on later ticks (chunked → known
-        # total); patch the total in when it appears.
-        if event.total_bytes is not None and task.total != event.total_bytes:
-            update_kwargs["total"] = event.total_bytes
-
+        # total), and a file the server already had arrives as one COMPLETE
+        # event carrying its size.
+        total = event.total_bytes if event.total_bytes is not None else task.total
+        completed = task.completed
         if event.status == RepoImportStatus.DOWNLOADING:
-            if not task.started:
-                self._progress.start_task(task_id)
             if event.bytes_downloaded is not None:
-                update_kwargs["completed"] = event.bytes_downloaded
-        elif event.status == RepoImportStatus.COMPLETE and task.total is not None:
-            # Pin at 100% when we know the total.
-            update_kwargs["completed"] = task.total
+                completed = event.bytes_downloaded
+        elif event.status == RepoImportStatus.COMPLETE:
+            if total is None:
+                # No size ever reported: what arrived is the whole file.
+                total = completed
+            completed = total
 
-        self._progress.update(task_id, **update_kwargs)
+        if event.status in (RepoImportStatus.DOWNLOADING, RepoImportStatus.COMPLETE):
+            # An unstarted task pulses; a finished one must not.
+            self._progress.start_task(task_id)
+        self._progress.update(
+            task_id, description=description, total=total, completed=completed
+        )
 
 
 class _RichBatchProgress:

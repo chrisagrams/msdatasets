@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from mstransfer.client import DownloadRequest, DownloadResult, FileResult
+from rich.progress import Progress, Task
 
 from msdatasets.client import ensure_extracted, fetch_manifest
 from msdatasets.download import (
@@ -14,6 +15,7 @@ from msdatasets.download import (
     _NullContext,
     _parse_repo_spec,
     _RichBatchProgress,
+    _RichImportProgress,
     async_download_dataset,
     async_get_manifest,
     async_load_dataset,
@@ -31,6 +33,7 @@ from msdatasets.models import (
     DatasetPart,
     Manifest,
     RepoDatasetResponse,
+    RepoImportEvent,
     RepoImportJob,
     RepoImportStatus,
     RepoSource,
@@ -1467,3 +1470,44 @@ class TestAsyncVariants:
             with pytest.raises(RuntimeError, match=f"await {async_name}"):
                 call()
         mock_fetch.assert_not_called()
+
+
+def _import_progress(*events: dict[str, object]) -> list[Task]:
+    """Feed repo-import events for job ``j`` to a progress adapter; return its tasks."""
+    progress = Progress()
+    adapter = _RichImportProgress(progress)
+    for fields in events:
+        adapter.on_progress(RepoImportEvent(job_id="j", file_name="a.mzML", **fields))
+    return progress.tasks
+
+
+def test_import_progress_already_imported_file_shows_its_size() -> None:
+    """A file the server already had arrives as a single COMPLETE event
+    carrying its size: the bar is full, not pulsing."""
+    (task,) = _import_progress({"status": "complete", "total_bytes": 100})
+    assert task.started and task.finished
+    assert (task.completed, task.total) == (100, 100)
+    assert task.description == "a.mzML: Complete"
+
+
+def test_import_progress_downloaded_file_fills_to_its_size() -> None:
+    (task,) = _import_progress(
+        {"status": "pending"},
+        {"status": "downloading", "bytes_downloaded": 40, "total_bytes": 100},
+        {"status": "converting"},
+        {"status": "complete"},
+    )
+    assert task.finished
+    assert (task.completed, task.total) == (100, 100)
+
+
+@pytest.mark.parametrize("downloaded", [None, 40])
+def test_import_progress_without_size_still_finishes(downloaded: int | None) -> None:
+    """With no size ever reported (chunked transfer, or an older server),
+    COMPLETE still finishes the bar at whatever arrived."""
+    events: list[dict[str, object]] = [{"status": "complete"}]
+    if downloaded is not None:
+        events.insert(0, {"status": "downloading", "bytes_downloaded": downloaded})
+    (task,) = _import_progress(*events)
+    assert task.started and task.finished
+    assert task.completed == task.total == (downloaded or 0)
