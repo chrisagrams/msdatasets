@@ -70,5 +70,8 @@ Thumbs.db
 # mkdocs
 site/
 
-# Examples
-examples/
+# Notebook checkpoints
+.ipynb_checkpoints/
+
+# Rendered from examples/*.ipynb by nbconvert at docs build time
+docs/examples/

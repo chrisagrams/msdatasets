@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import enum
+import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -28,13 +30,38 @@ class RepoImportStatus(str, enum.Enum):
     FAILED = "failed"
 
 
+class PartMember(BaseModel, frozen=True):
+    """A member (run) of an archive that a dataset part covers."""
+
+    # The member's name in the archive, e.g. ``yeast.msz``.
+    name: str
+    source_file: str | None = None
+    # Spectra in the whole member, not just those the part selects.
+    num_spectra: int
+    # ``"DIA"``, ``"DDA"``, ...; kept as a string so new types still parse.
+    acquisition_type: str | None = None
+
+
 class DatasetPart(BaseModel, frozen=True):
     """A single downloadable part of a dataset."""
 
     part_index: int
+    kind: Literal["file", "extract"] = "extract"
     item_id: str
+    # Every item the part covers (one per member for a "file" part).
+    item_ids: list[str] = []
     filename: str
+    split: str
+    config: str | None = None
+    # The member an "extract" part comes from; None for a "file" part.
+    member: str | None = None
+    # The members the part covers, in archive order (every member for a
+    # "file" part, one for "extract").  Empty from servers that predate it.
+    members: list[PartMember] = []
     num_indices: int
+    # Set once the part has been extracted on the server, else None.
+    sha256: str | None = None
+    size: int | None = None
     extract_url: str
     download_url: str
 
@@ -82,6 +109,18 @@ class TaskEvent(NotificationEvent):
 
     state: str
     error: str | None = None
+    # Storage key of the extracted part (``blobs/sha256/ab/cdef…``), once
+    # complete.  Its last two segments spell the part's sha256 digest.
+    cached_path: str | None = None
+
+    def digest(self) -> str | None:
+        """The sha256 hex digest of the extracted part, if known."""
+        if not self.cached_path:
+            return None
+        head, _, tail = self.cached_path.rpartition("/")
+        prefix = head.rpartition("/")[2]
+        digest = prefix + tail
+        return digest if re.fullmatch(r"[0-9a-f]{64}", digest) else None
 
     def is_terminal(self) -> bool:
         return self.state in ("complete", "failed")
@@ -108,11 +147,66 @@ class RepoImportEvent(NotificationEvent):
         return self.status in (RepoImportStatus.COMPLETE, RepoImportStatus.FAILED)
 
 
+class Revision(BaseModel):
+    """A committed revision of a server dataset, as `upload_dataset` returns it."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    rev: str
+    parent: str | None = None
+    message: str = ""
+    created_by: str | None = None
+    created_at: datetime
+    refs: list[str] = []
+
+
+class DatasetCreateRequest(BaseModel):
+    """Request body for creating a server dataset.
+
+    `upload_dataset` creates datasets with no items; the upload is their
+    first revision with files.
+    """
+
+    namespace: str
+    slug: str
+    name: str | None = None
+    description: str | None = None
+    card_md: str | None = None
+    items: list[dict[str, Any]] = []
+
+
+class UploadFileDeclaration(BaseModel):
+    """A file declared when opening an upload session."""
+
+    path: str
+    split: str
+    config: str | None = None
+    sha256: str
+    size: int
+
+
+class UploadSessionRequest(BaseModel):
+    """Request body for opening an upload session."""
+
+    message: str = ""
+    files: list[UploadFileDeclaration]
+
+
+class UploadSession(BaseModel):
+    """The server's answer to opening an upload session."""
+
+    upload_id: str
+    transfer_url: str
+    expires_at: datetime
+
+
 class Manifest(BaseModel):
     """Parsed server manifest describing available dataset parts."""
 
     dataset_id: str
+    full_name: str
     dataset_name: str | None = None
+    revision: str
     total_parts: int
     parts: list[DatasetPart]
 
@@ -128,6 +222,8 @@ class Dataset:
     dataset_name: str | None
     cache_dir: Path
     files: list[Path] = field(default_factory=list)
+    full_name: str | None = None
+    revision: str | None = None
 
     def __len__(self) -> int:
         return len(self.files)

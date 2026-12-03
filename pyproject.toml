@@ -1,10 +1,10 @@
 [project]
 name = "msdatasets"
-version = "0.1.3"
+version = "0.2.0"
 description = "A unified dataset framework for mass spectrometry"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.10"
+requires-python = ">=3.11.5"
 authors = [
     { name = "Chris Grams", email = "chrisagrams@gmail.com" },
 ]
@@ -13,7 +13,6 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Bio-Informatics",
@@ -21,8 +20,8 @@ classifiers = [
 dependencies = [
     "httpx>=0.27",
     "httpx-sse>=0.4",
-    "mscompress>=1.0.13",
-    "mstransfer>=0.2.3",
+    "mscompress>=1.2.3",
+    "mstransfer>=0.3.0",
     "pydantic>=2.0",
     "rich>=13.0",
 ]
@@ -38,9 +37,10 @@ all = [
     "msdatasets[torch,hf]",
 ]
 docs = [
-    "mkdocs>=1.6",
-    "mkdocs-material>=9.5",
-    "mkdocstrings[python]>=0.24",
+    "zensical>=0.0.73",
+    "mkdocstrings[python]>=1.0.8",
+    "mkdocs-llmstxt>=0.5.1",
+    "nbconvert>=7.16",
 ]
 
 [dependency-groups]
@@ -74,7 +74,7 @@ addopts = "--cov=msdatasets --cov-branch --cov-report=term-missing"
 
 [tool.ruff]
 line-length = 88
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W"]
@@ -83,7 +83,7 @@ select = ["E", "F", "I", "N", "W"]
 docstring-code-format = true
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 strict = true
 warn_return_any = true
 warn_unused_configs = true

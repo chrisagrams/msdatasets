@@ -11,6 +11,8 @@ from msdatasets.client import (
     _iter_sse_events,
     _stream_repo_import,
     ensure_all_extracted,
+    ensure_extracted,
+    fetch_manifest,
     stream_task,
     trigger_repo_import,
 )
@@ -83,7 +85,7 @@ class TestStreamTask:
     """Tests for stream_task."""
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_complete_returns(self, _api, fake_sse_stream):
         patcher = fake_sse_stream([("update", '{"state":"complete"}')])
         client = AsyncMock()
@@ -91,7 +93,7 @@ class TestStreamTask:
             await stream_task(client, "task-1")
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_failed_raises_extraction_error(self, _api, fake_sse_stream):
         patcher = fake_sse_stream([("update", '{"state":"failed","error":"boom"}')])
         client = AsyncMock()
@@ -100,7 +102,7 @@ class TestStreamTask:
                 await stream_task(client, "task-1")
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_failed_without_error_message(self, _api, fake_sse_stream):
         patcher = fake_sse_stream([("update", '{"state":"failed"}')])
         client = AsyncMock()
@@ -109,7 +111,7 @@ class TestStreamTask:
                 await stream_task(client, "task-1")
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_done_sentinel_returns(self, _api, fake_sse_stream):
         patcher = fake_sse_stream([("done", "")])
         client = AsyncMock()
@@ -117,7 +119,7 @@ class TestStreamTask:
             await stream_task(client, "task-1")
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_intermediate_state_continues(self, _api, fake_sse_stream):
         patcher = fake_sse_stream(
             [
@@ -156,7 +158,7 @@ class TestStreamRepoImport:
     """Tests for _stream_repo_import."""
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_failed_status_raises(
         self, _api, fake_sse_stream, make_repo_response
     ):
@@ -172,7 +174,7 @@ class TestStreamRepoImport:
                 await _stream_repo_import(client, result)
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_on_status_callback_invoked(
         self, _api, fake_sse_stream, make_repo_response
     ):
@@ -204,7 +206,7 @@ class TestStreamRepoImport:
         )
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_exits_when_all_jobs_complete(
         self, _api, fake_sse_stream, make_repo_response
     ):
@@ -225,7 +227,7 @@ class TestStreamRepoImport:
             await _stream_repo_import(client, result)
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_done_sentinel_returns(
         self, _api, fake_sse_stream, make_repo_response
     ):
@@ -236,7 +238,7 @@ class TestStreamRepoImport:
             await _stream_repo_import(client, result)
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_missing_file_name_uses_unknown(
         self, _api, fake_sse_stream, make_repo_response
     ):
@@ -249,7 +251,7 @@ class TestStreamRepoImport:
                 await _stream_repo_import(client, result)
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_on_progress_receives_download_ticks(
         self, _api, fake_sse_stream, make_repo_response
     ):
@@ -291,7 +293,7 @@ class TestStreamRepoImport:
         assert progress_events[2].bytes_downloaded == 3000
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_on_status_fires_only_on_transitions(
         self, _api, fake_sse_stream, make_repo_response
     ):
@@ -338,7 +340,7 @@ class TestStreamRepoImport:
         ]
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_silent_stream_close_raises(
         self, _api, fake_sse_stream, make_repo_response
     ):
@@ -360,7 +362,7 @@ class TestStreamRepoImport:
                 await _stream_repo_import(client, result)
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_ignores_events_for_unrelated_jobs(
         self, _api, fake_sse_stream, make_repo_response
     ):
@@ -393,7 +395,7 @@ class TestStreamRepoImport:
             await _stream_repo_import(client, result)
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_done_event_suppresses_guard(
         self, _api, fake_sse_stream, make_repo_response
     ):
@@ -443,7 +445,7 @@ class TestTriggerRepoImport:
     """Tests for trigger_repo_import."""
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_404_raises_not_found(self, _api):
         mock_response = MagicMock()
         mock_response.status_code = 404
@@ -453,7 +455,7 @@ class TestTriggerRepoImport:
             await trigger_repo_import("pride", "PXD000001", client=client)
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_500_raises_download_error(self, _api):
         mock_response = MagicMock()
         mock_response.status_code = 500
@@ -463,7 +465,7 @@ class TestTriggerRepoImport:
             await trigger_repo_import("pride", "PXD000001", client=client)
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_all_complete_short_circuits(self, _api, make_repo_response):
         response_body = make_repo_response(
             job_statuses=[RepoImportStatus.COMPLETE, RepoImportStatus.COMPLETE]
@@ -483,7 +485,7 @@ class TestTriggerRepoImport:
         mock_stream.assert_not_called()
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_pre_failed_jobs_raise_with_details(self, _api, make_repo_response):
         response_body = make_repo_response(
             job_statuses=[RepoImportStatus.COMPLETE, RepoImportStatus.FAILED],
@@ -500,7 +502,7 @@ class TestTriggerRepoImport:
             await trigger_repo_import("pride", "PXD000001", client=client)
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_streams_when_jobs_pending(self, _api, make_repo_response):
         response_body = make_repo_response(
             job_statuses=[RepoImportStatus.PENDING, RepoImportStatus.DOWNLOADING]
@@ -523,7 +525,7 @@ class TestTriggerRepoImport:
         assert "on_progress" in mock_stream.call_args.kwargs
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_source_enum_coercion(self, _api, make_repo_response):
         response_body = make_repo_response(
             source=RepoSource.MASSIVE,
@@ -545,7 +547,7 @@ class TestTriggerRepoImport:
         assert "/repositories/massive/projects/MSV000078787/dataset" in called_url
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_filenames_forwarded_in_body(self, _api, make_repo_response):
         response_body = make_repo_response(job_statuses=[RepoImportStatus.COMPLETE])
         mock_response = MagicMock()
@@ -564,7 +566,7 @@ class TestTriggerRepoImport:
         assert body == {"filenames": ["a.raw", "b.mzML"]}
 
     @pytest.mark.asyncio
-    @patch("msdatasets.client.get_api_url", return_value="https://api.example.com")
+    @patch("msdatasets.config.get_api_url", return_value="https://api.example.com")
     async def test_no_filenames_excluded_from_body(self, _api, make_repo_response):
         response_body = make_repo_response(job_statuses=[RepoImportStatus.COMPLETE])
         mock_response = MagicMock()
@@ -576,3 +578,213 @@ class TestTriggerRepoImport:
         await trigger_repo_import("pride", "PXD000001", client=client)
         body = client.post.call_args.kwargs["json"]
         assert body == {}
+
+
+API = "https://api.example.com"
+
+
+def _json_response(status_code: int, body: object = None) -> MagicMock:
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.json.return_value = body
+    return resp
+
+
+class TestFetchManifestRoutes:
+    """fetch_manifest addresses datasets as /api/v1/datasets/{namespace}/{slug}."""
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.config.get_api_url", return_value=API)
+    async def test_url_and_default_params(self, _api, make_manifest):
+        client = AsyncMock()
+        client.get.return_value = _json_response(
+            200, make_manifest().model_dump(mode="json")
+        )
+
+        manifest = await fetch_manifest("test-lab/test-dataset", client=client)
+
+        client.get.assert_called_once_with(
+            f"{API}/api/v1/datasets/test-lab/test-dataset/manifest", params=None
+        )
+        assert manifest.full_name == "test-lab/test-dataset"
+        assert manifest.revision == "abc123def456"
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.config.get_api_url", return_value=API)
+    async def test_forwards_filters(self, _api, make_manifest):
+        client = AsyncMock()
+        client.get.return_value = _json_response(
+            200, make_manifest().model_dump(mode="json")
+        )
+
+        await fetch_manifest(
+            "lab/ds",
+            revision="v1.0",
+            split=["train", "test"],
+            config="default",
+            filenames=["a.mszx"],
+            member=["yeast", "nine_species:human"],
+            client=client,
+        )
+
+        assert client.get.call_args.kwargs["params"] == {
+            "revision": "v1.0",
+            "split": ["train", "test"],
+            "config": "default",
+            "filenames": ["a.mszx"],
+            "member": ["yeast", "nine_species:human"],
+        }
+
+    @pytest.mark.asyncio
+    async def test_invalid_name_fails_before_request(self):
+        client = AsyncMock()
+        with pytest.raises(ValueError, match="namespace/slug"):
+            await fetch_manifest("550e8400-e29b-41d4", client=client)
+        client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.config.get_api_url", return_value=API)
+    async def test_unknown_revision_is_reported(self, _api):
+        client = AsyncMock()
+        client.get.return_value = _json_response(
+            404, {"detail": "Revision 'v9' not found"}
+        )
+        with pytest.raises(
+            DatasetNotFoundError, match=r"Revision not found: lab/ds@v9"
+        ):
+            await fetch_manifest("lab/ds", revision="v9", client=client)
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.config.get_api_url", return_value=API)
+    async def test_unknown_dataset_with_revision(self, _api):
+        client = AsyncMock()
+        client.get.return_value = _json_response(404, {"detail": "Dataset not found"})
+        with pytest.raises(DatasetNotFoundError, match=r"Dataset not found: lab/ds$"):
+            await fetch_manifest("lab/ds", revision="v9", client=client)
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.config.get_api_url", return_value=API)
+    async def test_404_without_json_body(self, _api):
+        resp = _json_response(404)
+        resp.json.side_effect = ValueError("no json")
+        client = AsyncMock()
+        client.get.return_value = resp
+        with pytest.raises(DatasetNotFoundError, match="Dataset not found"):
+            await fetch_manifest("lab/ds", revision="v9", client=client)
+
+
+class TestVersionedRoutes:
+    """Every route the client builds itself carries the /api/v1 prefix."""
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.config.get_api_url", return_value=API)
+    async def test_stream_task_url_and_digest(self, _api):
+        captured: list[str] = []
+        digest = "ab" + "c" * 62
+
+        async def fake_iter(_client, _method, url, _model):
+            captured.append(url)
+            yield (
+                "task_update",
+                TaskEvent(state="complete", cached_path=f"blobs/sha256/ab/{'c' * 62}"),
+            )
+
+        with patch("msdatasets.client._iter_sse_events", fake_iter):
+            result = await stream_task(AsyncMock(), "task-1")
+
+        assert captured == [f"{API}/api/v1/tasks/task-1/stream"]
+        assert result == digest
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.config.get_api_url", return_value=API)
+    async def test_stream_task_done_without_complete_returns_none(
+        self, _api, fake_sse_stream
+    ):
+        with patch("msdatasets.client.aconnect_sse", fake_sse_stream([("done", "")])):
+            assert await stream_task(AsyncMock(), "task-1") is None
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.config.get_api_url", return_value=API)
+    async def test_repo_import_url(self, _api, make_repo_response):
+        client = AsyncMock()
+        client.post.return_value = _json_response(
+            200,
+            make_repo_response(job_statuses=[RepoImportStatus.COMPLETE]).model_dump(),
+        )
+        await trigger_repo_import("pride", "PXD000001", client=client)
+        assert client.post.call_args.args[0] == (
+            f"{API}/api/v1/repositories/pride/projects/PXD000001/dataset"
+        )
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.config.get_api_url", return_value=API)
+    async def test_repo_stream_url(self, _api, make_repo_response):
+        captured: list[str] = []
+
+        async def fake_iter(_client, _method, url, _model):
+            captured.append(url)
+            yield "done", None
+
+        with patch("msdatasets.client._iter_sse_events", fake_iter):
+            await _stream_repo_import(
+                AsyncMock(), make_repo_response(dataset_id="ds-1")
+            )
+
+        assert captured == [f"{API}/api/v1/repositories/datasets/ds-1/stream"]
+
+
+class TestEnsureExtractedDigest:
+    """ensure_extracted returns the digest a download should be checked against."""
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.client.get_api_url", return_value=API)
+    async def test_204_returns_manifest_digest(self, _api, make_part):
+        client = AsyncMock()
+        client.get.return_value = _json_response(204)
+        part = make_part(
+            sha256="d" * 64,
+            extract_url="/api/v1/datasets/lab/ds/parts/aaa",
+        )
+        assert await ensure_extracted(client, part) == "d" * 64
+        # Server-provided paths already carry /api/v1: no double prefix.
+        client.get.assert_called_once_with(f"{API}/api/v1/datasets/lab/ds/parts/aaa")
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.client.get_api_url", return_value=API)
+    async def test_member_extract_url_followed_as_given(self, _api, make_part):
+        # A member picked from a whole archive: the server adds ?kind=extract.
+        client = AsyncMock()
+        client.get.return_value = _json_response(204)
+        url = "/api/v1/datasets/lab/ds/parts/aaa?kind=extract"
+        part = make_part(member="yeast.msz", sha256="d" * 64, extract_url=url)
+        assert await ensure_extracted(client, part) == "d" * 64
+        client.get.assert_called_once_with(f"{API}{url}")
+
+    @pytest.mark.asyncio
+    async def test_whole_archive_is_not_extracted(self, make_part):
+        client = AsyncMock()
+        part = make_part(kind="file", sha256="f" * 64)
+        assert await ensure_extracted(client, part) == "f" * 64
+        client.get.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.client.stream_task", new_callable=AsyncMock)
+    @patch("msdatasets.client.get_api_url", return_value=API)
+    async def test_202_returns_task_digest(self, _api, mock_stream, make_part):
+        mock_stream.return_value = "e" * 64
+        client = AsyncMock()
+        client.get.return_value = _json_response(
+            202, {"task_id": "t1", "status_url": "/api/v1/tasks/t1"}
+        )
+        assert await ensure_extracted(client, make_part()) == "e" * 64
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.client.ensure_extracted", new_callable=AsyncMock)
+    async def test_all_extracted_returns_digests_in_order(self, mock_ensure, make_part):
+        mock_ensure.side_effect = ["a" * 64, None, "b" * 64]
+        parts = [make_part(item_id=f"p{i}") for i in range(3)]
+        assert await ensure_all_extracted(AsyncMock(), parts) == [
+            "a" * 64,
+            None,
+            "b" * 64,
+        ]
