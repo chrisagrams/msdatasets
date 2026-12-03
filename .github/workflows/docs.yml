@@ -32,6 +32,9 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra docs
 
+      - name: Render example notebooks
+        run: uv run jupyter nbconvert --to markdown examples/*.ipynb --output-dir docs/examples
+
       - name: Build docs
         run: uv run zensical build --strict
 
