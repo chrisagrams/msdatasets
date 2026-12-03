@@ -550,3 +550,10 @@ def test_cli_upload_missing_card(
     argv = ["upload", "lab/ds", str(files[0]), "--create"]
     assert main([*argv, "--card", str(tmp_path / "nope.md")]) == 1
     assert "nope.md" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+async def test_upload_dataset_in_running_loop_points_to_async(tmp_path):
+    with pytest.raises(RuntimeError, match="await async_upload_dataset"):
+        upload_dataset("lab/ds", [tmp_path / "a.mszx"], api_key="msd_x")

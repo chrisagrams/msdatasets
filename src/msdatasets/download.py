@@ -13,7 +13,11 @@ if TYPE_CHECKING:
     from mscompress.datasets.torch import MSCompressDataset
 
 import httpx
-from mstransfer.client import DownloadRequest, download_batch, download_file
+from mstransfer.client import (
+    DownloadRequest,
+    async_download_batch,
+    async_download_file,
+)
 from rich.console import Console
 from rich.progress import (
     BarColumn,
@@ -25,6 +29,7 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 
+from msdatasets._sync import run_sync
 from msdatasets.client import (
     ensure_all_extracted,
     ensure_extracted,
@@ -146,6 +151,45 @@ def _import_torch_dataset() -> type[MSCompressDataset]:
     return MSCompressDataset
 
 
+def _http_client() -> httpx.AsyncClient:
+    """The client for manifest, extraction and import requests."""
+    timeout = httpx.Timeout(10.0, read=None)
+    return httpx.AsyncClient(follow_redirects=True, timeout=timeout)
+
+
+async def async_download_part(
+    part: DatasetPart,
+    dest_dir: Path,
+    *,
+    store_as: StoreFormat = "mszx",
+    skip_existing: bool = False,
+    force: bool = False,
+) -> Path:
+    """Async `download_part`."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    download_url = f"{get_api_url()}{part.download_url}"
+    dest = dest_dir / part.filename
+    log.debug("Downloading %s via %s", part.filename, download_url)
+
+    async with _http_client() as client:
+        expected = await ensure_extracted(client, part)
+
+    # mstransfer leaves an existing file alone under skip_existing; only
+    # verify bytes this call actually wrote.
+    reused = skip_existing and not force and dest.exists()
+
+    result: Path = await async_download_file(
+        download_url,
+        dest,
+        store_as=store_as,
+        skip_existing=skip_existing,
+        force=force,
+    )
+    if not reused:
+        verify_part(result, expected, store_as)
+    return result
+
+
 def download_part(
     part: DatasetPart,
     dest_dir: Path,
@@ -160,33 +204,16 @@ def download_part(
     the task endpoint until the file is ready, then downloads via the
     mstransfer endpoint.  When *store_as* is ``"msz"`` or ``"mzml"``,
     the downloaded ``.mszx`` is converted client-side by mstransfer.
+
+    Can't be called while an event loop is running (as in Jupyter):
+    await `async_download_part` there.
     """
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    download_url = f"{get_api_url()}{part.download_url}"
-    dest = dest_dir / part.filename
-    log.debug("Downloading %s via %s", part.filename, download_url)
-
-    async def _extract() -> str | None:
-        timeout = httpx.Timeout(10.0, read=None)
-        async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
-            return await ensure_extracted(client, part)
-
-    expected = asyncio.run(_extract())
-
-    # mstransfer leaves an existing file alone under skip_existing; only
-    # verify bytes this call actually wrote.
-    reused = skip_existing and not force and dest.exists()
-
-    result: Path = download_file(
-        download_url,
-        dest,
-        store_as=store_as,
-        skip_existing=skip_existing,
-        force=force,
+    return run_sync(
+        async_download_part(
+            part, dest_dir, store_as=store_as, skip_existing=skip_existing, force=force
+        ),
+        "async_download_part",
     )
-    if not reused:
-        verify_part(result, expected, store_as)
-    return result
 
 
 class _RichImportProgress:
@@ -294,22 +321,43 @@ def get_manifest(
         A ref name or revision hash; defaults to ``main`` on the server.
     split, config, filenames, member:
         Narrow the parts, as in `download_dataset`.
+
+    Can't be called while an event loop is running (as in Jupyter):
+    await `async_get_manifest` there.
     """
+    return run_sync(
+        async_get_manifest(
+            name,
+            revision=revision,
+            split=split,
+            config=config,
+            filenames=filenames,
+            member=member,
+        ),
+        "async_get_manifest",
+    )
 
-    async def _fetch() -> Manifest:
-        timeout = httpx.Timeout(10.0, read=None)
-        async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
-            return await fetch_manifest(
-                name,
-                revision=revision,
-                split=[split] if isinstance(split, str) else split,
-                config=config,
-                filenames=filenames,
-                member=[member] if isinstance(member, str) else member,
-                client=client,
-            )
 
-    return asyncio.run(_fetch())
+async def async_get_manifest(
+    name: str,
+    *,
+    revision: str | None = None,
+    split: str | list[str] | None = None,
+    config: str | None = None,
+    filenames: list[str] | None = None,
+    member: str | list[str] | None = None,
+) -> Manifest:
+    """Async `get_manifest`."""
+    async with _http_client() as client:
+        return await fetch_manifest(
+            name,
+            revision=revision,
+            split=[split] if isinstance(split, str) else split,
+            config=config,
+            filenames=filenames,
+            member=[member] if isinstance(member, str) else member,
+            client=client,
+        )
 
 
 def download_dataset(
@@ -368,7 +416,43 @@ def download_dataset(
         directly here and the cache layout from `get_dataset_dir`
         (``{namespace}/{slug}/{revision}``) is bypassed.  Useful for
         one-off downloads outside the shared cache.
+
+    Can't be called while an event loop is running (as in Jupyter):
+    await `async_download_dataset` there.
     """
+    return run_sync(
+        async_download_dataset(
+            name,
+            revision=revision,
+            split=split,
+            config=config,
+            force_download=force_download,
+            show_progress=show_progress,
+            max_workers=max_workers,
+            filenames=filenames,
+            member=member,
+            store_as=store_as,
+            output_dir=output_dir,
+        ),
+        "async_download_dataset",
+    )
+
+
+async def async_download_dataset(
+    name: str,
+    *,
+    revision: str | None = None,
+    split: str | list[str] | None = None,
+    config: str | None = None,
+    force_download: bool = False,
+    show_progress: bool = True,
+    max_workers: int = 4,
+    filenames: list[str] | None = None,
+    member: str | list[str] | None = None,
+    store_as: StoreFormat = "mszx",
+    output_dir: Path | None = None,
+) -> Dataset:
+    """Async `download_dataset`."""
     log.info("Downloading dataset %s%s", name, f"@{revision}" if revision else "")
     splits = [split] if isinstance(split, str) else split
     members = [member] if isinstance(member, str) else member
@@ -376,8 +460,7 @@ def download_dataset(
     async def _fetch_and_extract() -> tuple[
         Manifest, Path, list[Path], list[DatasetPart], list[str | None]
     ]:
-        timeout = httpx.Timeout(10.0, read=None)
-        async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
+        async with _http_client() as client:
             manifest_ = await fetch_manifest(
                 name,
                 revision=revision,
@@ -432,9 +515,13 @@ def download_dataset(
 
             return manifest_, dataset_dir_, cached, to_download, digests
 
-    manifest, dataset_dir, files, parts_to_download, digests = asyncio.run(
-        _fetch_and_extract()
-    )
+    (
+        manifest,
+        dataset_dir,
+        files,
+        parts_to_download,
+        digests,
+    ) = await _fetch_and_extract()
 
     # Download all ready files via mstransfer.
     if parts_to_download:
@@ -460,7 +547,7 @@ def download_dataset(
 
         ctx = progress_bar if progress_bar is not None else _NullContext()
         with ctx:
-            results = download_batch(
+            results = await async_download_batch(
                 requests,
                 store_as=store_as,
                 parallel=max_workers,
@@ -542,14 +629,43 @@ def download_repo_dataset(
         On-disk format for downloaded parts.  See `download_dataset`.
     output_dir:
         Optional destination directory.  See `download_dataset`.
+
+    Can't be called while an event loop is running (as in Jupyter):
+    await `async_download_repo_dataset` there.
     """
+    return run_sync(
+        async_download_repo_dataset(
+            source,
+            accession,
+            filenames=filenames,
+            force_download=force_download,
+            show_progress=show_progress,
+            max_workers=max_workers,
+            store_as=store_as,
+            output_dir=output_dir,
+        ),
+        "async_download_repo_dataset",
+    )
+
+
+async def async_download_repo_dataset(
+    source: RepoSource | str,
+    accession: str,
+    *,
+    filenames: list[str] | None = None,
+    force_download: bool = False,
+    show_progress: bool = True,
+    max_workers: int = 4,
+    store_as: StoreFormat = "mszx",
+    output_dir: Path | None = None,
+) -> Dataset:
+    """Async `download_repo_dataset`."""
     source = RepoSource(source)
     console = Console(stderr=True)
 
     async def _import() -> str:
         """Run the import; return the dataset's ``namespace/slug`` name."""
-        timeout = httpx.Timeout(10.0, read=None)
-        async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
+        async with _http_client() as client:
             if show_progress:
                 progress = Progress(
                     TextColumn("[bold blue]{task.description}"),
@@ -575,9 +691,9 @@ def download_repo_dataset(
                 )
             return result.dataset_name
 
-    full_name = asyncio.run(_import())
+    full_name = await _import()
 
-    return download_dataset(
+    return await async_download_dataset(
         full_name,
         force_download=force_download,
         show_progress=show_progress,
@@ -611,9 +727,41 @@ def load_repo_dataset(
     ``__getitem__`` returns ``(mz, intensity, psms)`` instead of just
     ``(mz, intensity)``, where *psms* is a list of PSM row dicts read from
     the mzTab tables stored in each ``.mszx`` archive.
+
+    Can't be called while an event loop is running (as in Jupyter):
+    await `async_load_repo_dataset` there.
     """
+    return run_sync(
+        async_load_repo_dataset(
+            source,
+            accession,
+            filenames=filenames,
+            force_download=force_download,
+            show_progress=show_progress,
+            max_workers=max_workers,
+            load_psms=load_psms,
+            cache_bytes=cache_bytes,
+            max_open_files=max_open_files,
+        ),
+        "async_load_repo_dataset",
+    )
+
+
+async def async_load_repo_dataset(
+    source: RepoSource | str,
+    accession: str,
+    *,
+    filenames: list[str] | None = None,
+    force_download: bool = False,
+    show_progress: bool = True,
+    max_workers: int = 4,
+    load_psms: bool = False,
+    cache_bytes: int | None = None,
+    max_open_files: int | None = None,
+) -> MSCompressDataset:
+    """Async `load_repo_dataset`."""
     dataset_cls = _import_torch_dataset()
-    ds = download_repo_dataset(
+    ds = await async_download_repo_dataset(
         source,
         accession,
         filenames=filenames,
@@ -691,13 +839,54 @@ def load_dataset(
     max_open_files:
         Maximum number of files ``MSCompressDataset`` keeps open at once.
         ``None`` uses the mscompress default.
+
+    Can't be called while an event loop is running (as in Jupyter):
+    await `async_load_dataset` there.
+    """
+    return run_sync(
+        async_load_dataset(
+            dataset_id,
+            revision=revision,
+            split=split,
+            config=config,
+            member=member,
+            force_download=force_download,
+            show_progress=show_progress,
+            max_workers=max_workers,
+            load_psms=load_psms,
+            cache_bytes=cache_bytes,
+            max_open_files=max_open_files,
+        ),
+        "async_load_dataset",
+    )
+
+
+async def async_load_dataset(
+    dataset_id: str,
+    *,
+    revision: str | None = None,
+    split: str | list[str] | None = None,
+    config: str | None = None,
+    member: str | list[str] | None = None,
+    force_download: bool = False,
+    show_progress: bool = True,
+    max_workers: int = 4,
+    load_psms: bool = False,
+    cache_bytes: int | None = None,
+    max_open_files: int | None = None,
+) -> MSCompressDataset:
+    """Async `load_dataset`.
+
+    HuggingFace specs are downloaded by ``huggingface_hub``, which blocks;
+    it runs in a worker thread.
     """
     hf_spec = _parse_hf_spec(dataset_id)
     if hf_spec is not None:
         from msdatasets.hf import load_hf_dataset
 
         repo_id, filenames = hf_spec
-        return load_hf_dataset(
+        return await asyncio.to_thread(
+            load_hf_dataset,
             repo_id,
             filenames=filenames,
             revision=revision,
@@ -711,7 +900,7 @@ def load_dataset(
     repo_spec = _parse_repo_spec(dataset_id)
     if repo_spec is not None:
         source, accession, filenames = repo_spec
-        return load_repo_dataset(
+        return await async_load_repo_dataset(
             source,
             accession,
             filenames=filenames,
@@ -725,7 +914,7 @@ def load_dataset(
 
     dataset_cls = _import_torch_dataset()
 
-    ds = download_dataset(
+    ds = await async_download_dataset(
         dataset_id,
         revision=revision,
         split=split,

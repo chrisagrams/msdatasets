@@ -3,6 +3,11 @@
 __version__ = "0.1.3"  # x-release-please-version
 
 from msdatasets.download import (
+    async_download_dataset,
+    async_download_repo_dataset,
+    async_get_manifest,
+    async_load_dataset,
+    async_load_repo_dataset,
     download_dataset,
     download_repo_dataset,
     get_manifest,
@@ -26,7 +31,7 @@ from msdatasets.models import (
     RepoSource,
     Revision,
 )
-from msdatasets.upload import upload_dataset
+from msdatasets.upload import async_upload_dataset, upload_dataset
 
 __all__ = [
     "AuthenticationError",
@@ -40,6 +45,12 @@ __all__ = [
     "RepoSource",
     "Revision",
     "UploadError",
+    "async_download_dataset",
+    "async_download_repo_dataset",
+    "async_get_manifest",
+    "async_load_dataset",
+    "async_load_repo_dataset",
+    "async_upload_dataset",
     "download_dataset",
     "download_hf_dataset",
     "download_repo_dataset",
