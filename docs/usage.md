@@ -407,7 +407,36 @@ rev = upload_dataset(
 print(rev.rev, rev.parent, rev.created_by)
 ```
 
-`msdatasets.upload.async_upload_dataset` is the same, as a coroutine.
+`async_upload_dataset` is the same, as a coroutine.
+
+### Async API and Jupyter
+
+The functions above start their own event loop, so they can't be called
+where one is already running, as in a Jupyter notebook: there they raise a
+`RuntimeError` naming the coroutine to await instead. Each has an async
+variant that takes the same arguments:
+
+| Sync                    | Async                         |
+| ----------------------- | ----------------------------- |
+| `get_manifest`          | `async_get_manifest`          |
+| `download_dataset`      | `async_download_dataset`      |
+| `download_repo_dataset` | `async_download_repo_dataset` |
+| `load_dataset`          | `async_load_dataset`          |
+| `load_repo_dataset`     | `async_load_repo_dataset`     |
+| `upload_dataset`        | `async_upload_dataset`        |
+
+```python
+from msdatasets import async_load_dataset
+
+ds = await async_load_dataset(
+    "msdatasets/nine-species", member="yeast.PXD003868", load_psms=True
+)
+```
+
+`async_upload_dataset` has no `show_progress`, and takes an optional
+`httpx.AsyncClient`. `download_hf_dataset`
+and `load_hf_dataset` don't use an event loop and work anywhere;
+`async_load_dataset` runs them in a worker thread.
 
 ### Exceptions
 

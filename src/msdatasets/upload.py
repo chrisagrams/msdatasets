@@ -43,6 +43,7 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 
+from msdatasets._sync import run_sync
 from msdatasets.client import error_detail
 from msdatasets.config import (
     api_endpoint,
@@ -433,6 +434,9 @@ def upload_dataset(
         file changed after it was hashed (the message names the file).
     ValueError
         A file is missing, not ``.mszx``, or two share a name.
+
+    Can't be called while an event loop is running (as in Jupyter):
+    await `async_upload_dataset` there.
     """
     progress_bar: Progress | None = None
     callbacks: _RichUploadProgress | None = None
@@ -445,7 +449,7 @@ def upload_dataset(
         )
         callbacks = _RichUploadProgress(progress_bar)
     with progress_bar if progress_bar is not None else nullcontext():
-        return asyncio.run(
+        return run_sync(
             async_upload_dataset(
                 name,
                 files,
@@ -459,5 +463,6 @@ def upload_dataset(
                 description=description,
                 card_md=card_md,
                 progress=callbacks,
-            )
+            ),
+            "async_upload_dataset",
         )
