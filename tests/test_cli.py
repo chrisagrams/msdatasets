@@ -8,7 +8,7 @@ import pytest
 from msdatasets import __version__
 from msdatasets.cli import _configure_logging, main
 from msdatasets.exceptions import DatasetNotFoundError, DownloadError
-from msdatasets.models import Dataset, RepoSource
+from msdatasets.models import Dataset, DatasetPart, Manifest, PartMember, RepoSource
 
 
 @pytest.fixture(autouse=True)
@@ -69,6 +69,7 @@ class TestDownloadCommand:
             revision=None,
             split=None,
             config=None,
+            member=None,
             force_download=False,
             show_progress=True,
             max_workers=4,
@@ -91,6 +92,7 @@ class TestDownloadCommand:
             revision=None,
             split=None,
             config=None,
+            member=None,
             force_download=True,
             show_progress=True,
             max_workers=4,
@@ -113,6 +115,7 @@ class TestDownloadCommand:
             revision=None,
             split=None,
             config=None,
+            member=None,
             force_download=False,
             show_progress=False,
             max_workers=4,
@@ -403,17 +406,34 @@ class TestDownloadRevisionFlags:
         assert kwargs["config"] == "default"
         assert "lab/ds@abc123def456" in capsys.readouterr().err
 
+    @patch("msdatasets.cli.download_dataset")
+    def test_member_forwarded(self, mock_dl, tmp_path):
+        mock_dl.return_value = Dataset(
+            dataset_id="id", dataset_name="X", cache_dir=tmp_path
+        )
+        argv = ["download", "lab/ds", "--member", "yeast"]
+        argv += ["--member", "nine_species:human"]
+        assert main(argv) == 0
+        assert mock_dl.call_args.kwargs["member"] == ["yeast", "nine_species:human"]
+
     @pytest.mark.parametrize(
-        "extra", [["--split", "train"], ["--config", "c"], ["--revision", "v1"]]
+        "extra",
+        [
+            ["--split", "train"],
+            ["--config", "c"],
+            ["--member", "yeast"],
+            ["--revision", "v1"],
+        ],
     )
     @patch("msdatasets.cli.download_repo_dataset")
     def test_rejected_for_repo_specs(self, mock_repo, extra):
         assert main(["download", "pride/PXD000001", *extra]) == 1
         mock_repo.assert_not_called()
 
+    @pytest.mark.parametrize("flag", ["--split", "--member"])
     @patch("msdatasets.cli.download_hf_dataset")
-    def test_split_rejected_for_hf_specs(self, mock_hf):
-        assert main(["download", "hf/alice/bench", "--split", "train"]) == 1
+    def test_filters_rejected_for_hf_specs(self, mock_hf, flag):
+        assert main(["download", "hf/alice/bench", flag, "x"]) == 1
         mock_hf.assert_not_called()
 
     @patch("msdatasets.cli.download_hf_dataset")
@@ -435,3 +455,136 @@ class TestDownloadRevisionFlags:
         mock_dl.side_effect = DatasetNotFoundError("Revision not found: lab/ds@v9")
         assert main(["download", "lab/ds", "-r", "v9"]) == 1
         assert "Revision not found: lab/ds@v9" in capsys.readouterr().err
+
+
+def _member(name: str, spectra: int, acq: str = "DDA") -> PartMember:
+    return PartMember(
+        name=name, source_file=None, num_spectra=spectra, acquisition_type=acq
+    )
+
+
+def _listing() -> Manifest:
+    common = {"item_id": "i", "num_indices": 1, "extract_url": "/e"}
+    parts = [
+        DatasetPart(
+            part_index=0,
+            kind="file",
+            filename="nine_species.mszx",
+            split="train",
+            members=[_member("yeast.msz", 1200), _member("human.msz", 3400, "DIA")],
+            sha256="ab" * 32,
+            size=18_233_411,
+            download_url="/d/0",
+            **common,
+        ),
+        DatasetPart(
+            part_index=1,
+            filename="holdout.run_07.mszx",
+            split="test",
+            config="small",
+            member="run_07.msz",
+            members=[_member("run_07.msz", 900)],
+            download_url="/d/1",
+            **common,
+        ),
+        # From a server that predates members.
+        DatasetPart(
+            part_index=2,
+            filename="old.mszx",
+            split="test",
+            size=512,
+            download_url="/d/2",
+            **common,
+        ),
+    ]
+    return Manifest(
+        dataset_id="id",
+        full_name="lab/ds",
+        revision="abc123",
+        total_parts=len(parts),
+        parts=parts,
+    )
+
+
+class TestLsCommand:
+    """msdatasets ls lists parts and their members."""
+
+    @pytest.fixture(autouse=True)
+    def _wide_terminal(self, monkeypatch):
+        # Keep rich from wrapping the table's cells.
+        monkeypatch.setenv("COLUMNS", "200")
+
+    @patch("msdatasets.cli.get_manifest")
+    def test_lists_parts_and_members(self, mock_get, capsys):
+        mock_get.return_value = _listing()
+        assert main(["ls", "lab/ds"]) == 0
+        mock_get.assert_called_once_with(
+            "lab/ds", revision=None, split=None, config=None, member=None
+        )
+        out = capsys.readouterr().out
+        assert "lab/ds@abc123: 3 part(s)" in out
+        lines = out.splitlines()
+        row = next(line for line in lines if "nine_species.mszx" in line)
+        for cell in ("train", "file", "18.2 MB", "yeast.msz", "1200", "DDA"):
+            assert cell in row
+        row = next(line for line in lines if "human.msz" in line)
+        assert "3400" in row and "DIA" in row
+        assert "nine_species.mszx" not in row  # part columns on its first row
+        row = next(line for line in lines if "holdout.run_07.mszx" in line)
+        for cell in ("test", "small", "extract", "run_07.msz", "900"):
+            assert cell in row
+        row = next(line for line in lines if "old.mszx" in line)
+        assert "512 B" in row
+
+    @patch("msdatasets.cli.get_manifest")
+    def test_filters_forwarded(self, mock_get, capsys):
+        mock_get.return_value = _listing()
+        argv = ["ls", "lab/ds", "-r", "v1", "--split", "test", "--config", "c"]
+        argv += ["--member", "yeast", "--member", "nine_species:human"]
+        assert main(argv) == 0
+        mock_get.assert_called_once_with(
+            "lab/ds",
+            revision="v1",
+            split=["test"],
+            config="c",
+            member=["yeast", "nine_species:human"],
+        )
+
+    @pytest.mark.parametrize(
+        ("exc", "message"),
+        [
+            (DatasetNotFoundError("Revision not found: lab/ds@v9"), "Revision not"),
+            (DatasetNotFoundError(), "Dataset not found: lab/ds"),
+            (DownloadError("Server error 500"), "Server error 500"),
+            (ValueError("Invalid dataset name 'x'"), "Invalid dataset name"),
+        ],
+    )
+    @patch("msdatasets.cli.get_manifest")
+    def test_errors_return_1(self, mock_get, exc, message, capsys):
+        mock_get.side_effect = exc
+        assert main(["ls", "lab/ds"]) == 1
+        assert message in capsys.readouterr().err
+
+    def test_requires_dataset_id(self):
+        with pytest.raises(SystemExit) as exc:
+            main(["ls"])
+        assert exc.value.code == 2
+
+
+class TestFormatSize:
+    @pytest.mark.parametrize(
+        ("size", "text"),
+        [
+            (None, "-"),
+            (0, "0 B"),
+            (999, "999 B"),
+            (1000, "1.0 KB"),
+            (18_233_411, "18.2 MB"),
+            (5 * 10**12, "5.0 TB"),
+            (7 * 10**15, "7000.0 TB"),
+        ],
+    )
+    def test_format(self, size, text):
+        from msdatasets.cli import _format_size
+
+        assert _format_size(size) == text

@@ -9,6 +9,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from rich.console import Console
+from rich.table import Table
 
 from msdatasets import __version__
 from msdatasets.download import (
@@ -16,6 +17,7 @@ from msdatasets.download import (
     _parse_repo_spec,
     download_dataset,
     download_repo_dataset,
+    get_manifest,
 )
 from msdatasets.exceptions import (
     AuthenticationError,
@@ -24,7 +26,14 @@ from msdatasets.exceptions import (
     UploadError,
 )
 from msdatasets.hf import download_hf_dataset
+from msdatasets.models import Manifest
 from msdatasets.upload import DEFAULT_SPLIT, upload_dataset
+
+_MEMBER_HELP = (
+    "Only this member (run) of the archives: NAME (with or without .msz) or "
+    "FILE:NAME for the member of one archive (repeat for several). Picking "
+    "some members of an archive gets one part per member. Server datasets only."
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -88,6 +97,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Only download this config. Server datasets only.",
     )
     dl_parser.add_argument(
+        "--member",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help=_MEMBER_HELP,
+    )
+    dl_parser.add_argument(
         "--force",
         action="store_true",
         default=False,
@@ -126,6 +142,40 @@ def main(argv: list[str] | None = None) -> int:
             "(~/.ms/datasets/{namespace}/{slug}/{revision}).  "
             "No subdirectories are created."
         ),
+    )
+
+    ls_parser = subparsers.add_parser(
+        "ls",
+        help="List the parts of a server dataset and the members they cover",
+        description=(
+            "List the parts a download of a server dataset would fetch, with "
+            "the members (runs) each covers. Nothing is downloaded."
+        ),
+    )
+    ls_parser.add_argument("dataset_id", help="Dataset name, e.g. 'my-lab/my-dataset'")
+    ls_parser.add_argument(
+        "-r",
+        "--revision",
+        default=None,
+        metavar="REV",
+        help="Branch, tag or revision hash (default: main)",
+    )
+    ls_parser.add_argument(
+        "--split",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help="Only this split (repeat for several)",
+    )
+    ls_parser.add_argument(
+        "--config", default=None, metavar="NAME", help="Only this config"
+    )
+    ls_parser.add_argument(
+        "--member",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help=_MEMBER_HELP.removesuffix(" Server datasets only."),
     )
 
     up_parser = subparsers.add_parser(
@@ -207,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_download(args)
     if args.command == "upload":
         return _cmd_upload(args)
+    if args.command == "ls":
+        return _cmd_ls(args)
 
     return 0
 
@@ -242,10 +294,12 @@ def _cmd_download(args: argparse.Namespace) -> int:
         )
         return 1
 
-    if (hf_spec is not None or repo_spec is not None) and (args.split or args.config):
+    if (hf_spec is not None or repo_spec is not None) and (
+        args.split or args.config or args.member
+    ):
         console.print(
-            "[bold red]Error:[/] --split and --config are only supported for "
-            "server datasets (namespace/slug)."
+            "[bold red]Error:[/] --split, --config and --member are only "
+            "supported for server datasets (namespace/slug)."
         )
         return 1
 
@@ -285,6 +339,7 @@ def _cmd_download(args: argparse.Namespace) -> int:
                 revision=args.revision,
                 split=args.split,
                 config=args.config,
+                member=args.member,
                 force_download=args.force,
                 show_progress=not args.no_progress,
                 max_workers=args.workers,
@@ -305,6 +360,76 @@ def _cmd_download(args: argparse.Namespace) -> int:
         name = f"{name}@{ds.revision}"
     console.print(f"[bold green]Done![/] {name}: {len(ds)} file(s) in {ds.cache_dir}")
     return 0
+
+
+def _cmd_ls(args: argparse.Namespace) -> int:
+    """Handle the ``ls`` subcommand."""
+    err = Console(stderr=True)
+    try:
+        manifest = get_manifest(
+            args.dataset_id,
+            revision=args.revision,
+            split=args.split,
+            config=args.config,
+            member=args.member,
+        )
+    except DatasetNotFoundError as exc:
+        message = str(exc) or f"Dataset not found: {args.dataset_id}"
+        err.print(f"[bold red]Error:[/] {message}")
+        return 1
+    except (DownloadError, ValueError) as exc:
+        err.print(f"[bold red]Error:[/] {exc}")
+        return 1
+
+    Console().print(_parts_table(manifest))
+    return 0
+
+
+def _format_size(size: int | None) -> str:
+    """*size* in bytes, human-readable; ``-`` when not yet known."""
+    if size is None:
+        return "-"
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1000 or unit == "TB":
+            return f"{size} B" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1000
+    raise AssertionError("unreachable")
+
+
+def _parts_table(manifest: Manifest) -> Table:
+    """A table of *manifest*'s parts, one row per member they cover."""
+    n = len(manifest.parts)
+    table = Table(
+        title=f"{manifest.full_name}@{manifest.revision}: {n} part(s)",
+        title_justify="left",
+    )
+    for column in ("Part", "Split", "Config", "Kind", "Size", "Member"):
+        table.add_column(column)
+    table.add_column("Spectra", justify="right")
+    table.add_column("Acquisition")
+
+    for part in manifest.parts:
+        # The part's columns go on its first row only; a part from an older
+        # server, with no members listed, still gets one row.
+        rows = [
+            (m.name, str(m.num_spectra), m.acquisition_type or "-")
+            for m in part.members
+        ] or [(part.member or "-", "-", "-")]
+        for i, (name, spectra, acquisition) in enumerate(rows):
+            first = i == 0
+            table.add_row(
+                part.filename if first else "",
+                part.split if first else "",
+                (part.config or "-") if first else "",
+                part.kind if first else "",
+                _format_size(part.size) if first else "",
+                name,
+                spectra,
+                acquisition,
+                end_section=i == len(rows) - 1,
+            )
+    return table
 
 
 def _cmd_upload(args: argparse.Namespace) -> int:
