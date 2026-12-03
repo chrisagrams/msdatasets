@@ -62,13 +62,17 @@ async def fetch_manifest(
     split: list[str] | None = None,
     config: str | None = None,
     filenames: list[str] | None = None,
+    member: list[str] | None = None,
     client: httpx.AsyncClient,
 ) -> Manifest:
     """Fetch and parse the manifest for the dataset *name* from the server.
 
     *name* is ``namespace/slug``.  *revision* is a ref name (``main``, a
-    tag) or a ``rev``; the server defaults to ``main``.  *split*, *config*
-    and *filenames* narrow the parts returned.
+    tag) or a ``rev``; the server defaults to ``main``.  *split*, *config*,
+    *filenames* and *member* narrow the parts returned.  Each *member* is a
+    member (run) name, with or without ``.msz``, or ``file:name`` for the
+    member of one archive; picking some members of a whole archive returns
+    one ``extract`` part per member.
     """
     namespace, slug = parse_dataset_name(name)
     url = api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}/manifest")
@@ -83,6 +87,8 @@ async def fetch_manifest(
         params["config"] = config
     if filenames:
         params["filenames"] = filenames
+    if member:
+        params["member"] = member
     log.debug("Fetching manifest from %s (%s)", url, params)
 
     resp = await client.get(url, params=params or None)

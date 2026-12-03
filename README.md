@@ -43,6 +43,10 @@ msdatasets download my-lab/my-dataset
 # A tagged revision, train split only
 msdatasets download my-lab/my-dataset --revision v1.0 --split train
 
+# List the parts and the runs (members) in them; download only some runs
+msdatasets ls my-lab/my-dataset
+msdatasets download my-lab/my-dataset --member yeast --member human
+
 # From a PRIDE project
 msdatasets download pride/PXD075509
 

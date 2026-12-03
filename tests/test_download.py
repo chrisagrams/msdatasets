@@ -17,6 +17,7 @@ from msdatasets.download import (
     download_dataset,
     download_part,
     download_repo_dataset,
+    get_manifest,
     load_dataset,
     load_repo_dataset,
     verify_part,
@@ -717,6 +718,7 @@ class TestLoadDataset:
             revision=None,
             split=None,
             config=None,
+            member=None,
             force_download=True,
             show_progress=False,
             max_workers=4,
@@ -725,6 +727,15 @@ class TestLoadDataset:
             "/tmp/ds", load_psms=False, cache_bytes=None, max_open_files=None
         )
         assert result is sentinel
+
+    @patch("msdatasets.download.download_dataset")
+    def test_member_forwarded(self, mock_download):
+        mock_download.return_value = MagicMock(cache_dir="/tmp/ds")
+        fake_module = ModuleType("mscompress.datasets.torch")
+        fake_module.MSCompressDataset = MagicMock()
+        with patch.dict(sys.modules, {"mscompress.datasets.torch": fake_module}):
+            load_dataset("lab/ds", member=["yeast"], show_progress=False)
+        assert mock_download.call_args.kwargs["member"] == ["yeast"]
 
 
 class TestImportTorchDataset:
@@ -1235,6 +1246,25 @@ class TestDownloadDatasetRevisions:
         assert ds.full_name == "test-lab/test-dataset"
         assert ds.revision == "abc123def456"
 
+    @patch("msdatasets.download.get_dataset_dir")
+    @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
+    def test_member_forwarded_and_string_normalized(
+        self, mock_fetch, mock_dir, tmp_path
+    ):
+        mock_dir.return_value = tmp_path
+        mock_fetch.return_value = Manifest.model_validate(
+            {**SAMPLE_MANIFEST_DICT, "parts": []}
+        )
+
+        download_dataset("lab/ds", member="yeast", show_progress=False)
+        assert mock_fetch.call_args.kwargs["member"] == ["yeast"]
+
+        download_dataset("lab/ds", member=["yeast", "nine:human"], show_progress=False)
+        assert mock_fetch.call_args.kwargs["member"] == ["yeast", "nine:human"]
+
+        download_dataset("lab/ds", show_progress=False)
+        assert mock_fetch.call_args.kwargs["member"] is None
+
     def test_cache_layout_on_disk(self, tmp_path, monkeypatch):
         monkeypatch.setenv("MS_DATASETS_CACHE", str(tmp_path))
         manifest = Manifest.model_validate({**SAMPLE_MANIFEST_DICT, "parts": []})
@@ -1306,3 +1336,39 @@ class TestVerifyPart:
         f.write_bytes(b"data")
         verify_part(f, expected, store_as)
         assert f.exists()
+
+
+class TestGetManifest:
+    """get_manifest fetches the manifest without downloading anything."""
+
+    @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
+    def test_filters_forwarded_and_normalized(self, mock_fetch):
+        manifest = Manifest.model_validate(SAMPLE_MANIFEST_DICT)
+        mock_fetch.return_value = manifest
+
+        result = get_manifest(
+            "lab/ds",
+            revision="v1",
+            split="train",
+            config="c",
+            filenames=["a.mszx"],
+            member="yeast",
+        )
+
+        assert result is manifest
+        assert mock_fetch.call_args.args == ("lab/ds",)
+        kwargs = mock_fetch.call_args.kwargs
+        assert kwargs["revision"] == "v1"
+        assert kwargs["split"] == ["train"]
+        assert kwargs["config"] == "c"
+        assert kwargs["filenames"] == ["a.mszx"]
+        assert kwargs["member"] == ["yeast"]
+
+    @patch("msdatasets.download.fetch_manifest", new_callable=AsyncMock)
+    def test_defaults(self, mock_fetch):
+        mock_fetch.return_value = Manifest.model_validate(SAMPLE_MANIFEST_DICT)
+        get_manifest("lab/ds", split=["a", "b"], member=["x", "f:y"])
+        kwargs = mock_fetch.call_args.kwargs
+        assert kwargs["revision"] is None
+        assert kwargs["split"] == ["a", "b"]
+        assert kwargs["member"] == ["x", "f:y"]

@@ -40,6 +40,16 @@ msdatasets download my-lab/my-dataset
 msdatasets download my-lab/my-dataset --revision v1.0 --split train
 ```
 
+### Only some runs
+
+`msdatasets ls` shows a dataset's parts and the runs (members) each archive
+holds; `--member` downloads just those runs:
+
+```bash
+msdatasets ls my-lab/my-dataset
+msdatasets download my-lab/my-dataset --member yeast --member human
+```
+
 ### From a PRIDE project
 
 ```bash

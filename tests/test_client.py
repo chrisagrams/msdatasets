@@ -611,7 +611,7 @@ class TestFetchManifestRoutes:
 
     @pytest.mark.asyncio
     @patch("msdatasets.config.get_api_url", return_value=API)
-    async def test_forwards_revision_split_config_filenames(self, _api, make_manifest):
+    async def test_forwards_filters(self, _api, make_manifest):
         client = AsyncMock()
         client.get.return_value = _json_response(
             200, make_manifest().model_dump(mode="json")
@@ -623,6 +623,7 @@ class TestFetchManifestRoutes:
             split=["train", "test"],
             config="default",
             filenames=["a.mszx"],
+            member=["yeast", "nine_species:human"],
             client=client,
         )
 
@@ -631,6 +632,7 @@ class TestFetchManifestRoutes:
             "split": ["train", "test"],
             "config": "default",
             "filenames": ["a.mszx"],
+            "member": ["yeast", "nine_species:human"],
         }
 
     @pytest.mark.asyncio
@@ -746,6 +748,17 @@ class TestEnsureExtractedDigest:
         assert await ensure_extracted(client, part) == "d" * 64
         # Server-provided paths already carry /api/v1: no double prefix.
         client.get.assert_called_once_with(f"{API}/api/v1/datasets/lab/ds/parts/aaa")
+
+    @pytest.mark.asyncio
+    @patch("msdatasets.client.get_api_url", return_value=API)
+    async def test_member_extract_url_followed_as_given(self, _api, make_part):
+        # A member picked from a whole archive: the server adds ?kind=extract.
+        client = AsyncMock()
+        client.get.return_value = _json_response(204)
+        url = "/api/v1/datasets/lab/ds/parts/aaa?kind=extract"
+        part = make_part(member="yeast.msz", sha256="d" * 64, extract_url=url)
+        assert await ensure_extracted(client, part) == "d" * 64
+        client.get.assert_called_once_with(f"{API}{url}")
 
     @pytest.mark.asyncio
     async def test_whole_archive_is_not_extracted(self, make_part):

@@ -30,6 +30,18 @@ class RepoImportStatus(str, enum.Enum):
     FAILED = "failed"
 
 
+class PartMember(BaseModel, frozen=True):
+    """A member (run) of an archive that a dataset part covers."""
+
+    # The member's name in the archive, e.g. ``yeast.msz``.
+    name: str
+    source_file: str | None = None
+    # Spectra in the whole member, not just those the part selects.
+    num_spectra: int
+    # ``"DIA"``, ``"DDA"``, ...; kept as a string so new types still parse.
+    acquisition_type: str | None = None
+
+
 class DatasetPart(BaseModel, frozen=True):
     """A single downloadable part of a dataset."""
 
@@ -41,6 +53,11 @@ class DatasetPart(BaseModel, frozen=True):
     filename: str
     split: str
     config: str | None = None
+    # The member an "extract" part comes from; None for a "file" part.
+    member: str | None = None
+    # The members the part covers, in archive order (every member for a
+    # "file" part, one for "extract").  Empty from servers that predate it.
+    members: list[PartMember] = []
     num_indices: int
     # Set once the part has been extracted on the server, else None.
     sha256: str | None = None

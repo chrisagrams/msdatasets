@@ -271,6 +271,47 @@ class _RichBatchProgress:
             )
 
 
+def get_manifest(
+    name: str,
+    *,
+    revision: str | None = None,
+    split: str | list[str] | None = None,
+    config: str | None = None,
+    filenames: list[str] | None = None,
+    member: str | list[str] | None = None,
+) -> Manifest:
+    """Fetch the manifest of a dataset: the parts a download would fetch.
+
+    Nothing is extracted or downloaded.  Each part lists the members (runs)
+    it covers in ``part.members``, with their spectra counts and acquisition
+    types.  The filters are those of `download_dataset`.
+
+    Parameters
+    ----------
+    name:
+        Dataset name, ``namespace/slug``.
+    revision:
+        A ref name or revision hash; defaults to ``main`` on the server.
+    split, config, filenames, member:
+        Narrow the parts, as in `download_dataset`.
+    """
+
+    async def _fetch() -> Manifest:
+        timeout = httpx.Timeout(10.0, read=None)
+        async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
+            return await fetch_manifest(
+                name,
+                revision=revision,
+                split=[split] if isinstance(split, str) else split,
+                config=config,
+                filenames=filenames,
+                member=[member] if isinstance(member, str) else member,
+                client=client,
+            )
+
+    return asyncio.run(_fetch())
+
+
 def download_dataset(
     name: str,
     *,
@@ -281,6 +322,7 @@ def download_dataset(
     show_progress: bool = True,
     max_workers: int = 4,
     filenames: list[str] | None = None,
+    member: str | list[str] | None = None,
     store_as: StoreFormat = "mszx",
     output_dir: Path | None = None,
 ) -> Dataset:
@@ -307,6 +349,14 @@ def download_dataset(
     filenames:
         Optional list of filenames to include. When provided, the server
         returns a manifest containing only matching parts.
+    member:
+        Only download these members (runs) of the dataset's archives: a
+        member name, with or without ``.msz`` (``"yeast"``), or
+        ``"file:name"`` for the member of one archive
+        (``"nine_species:yeast"``).  Picking some members of an archive
+        downloads one ``{stem}.{member}.mszx`` part per member instead of
+        the whole archive.  A member that matches nothing is skipped.
+        `get_manifest` lists the members.
     store_as:
         On-disk format for downloaded parts.  Defaults to ``"mszx"`` (the
         raw archive shipped by the server).  Set to ``"msz"`` to extract
@@ -321,6 +371,7 @@ def download_dataset(
     """
     log.info("Downloading dataset %s%s", name, f"@{revision}" if revision else "")
     splits = [split] if isinstance(split, str) else split
+    members = [member] if isinstance(member, str) else member
 
     async def _fetch_and_extract() -> tuple[
         Manifest, Path, list[Path], list[DatasetPart], list[str | None]
@@ -333,6 +384,7 @@ def download_dataset(
                 split=splits,
                 config=config,
                 filenames=filenames,
+                member=members,
                 client=client,
             )
 
@@ -583,6 +635,7 @@ def load_dataset(
     revision: str | None = None,
     split: str | list[str] | None = None,
     config: str | None = None,
+    member: str | list[str] | None = None,
     force_download: bool = False,
     show_progress: bool = True,
     max_workers: int = 4,
@@ -617,6 +670,9 @@ def load_dataset(
         Server datasets only: load just this split (or these splits).
     config:
         Server datasets only: load just this config.
+    member:
+        Server datasets only: load just these members (runs), as in
+        `download_dataset`.
     force_download:
         Re-download parts even if they already exist on disk.
     show_progress:
@@ -674,6 +730,7 @@ def load_dataset(
         revision=revision,
         split=split,
         config=config,
+        member=member,
         force_download=force_download,
         show_progress=show_progress,
         max_workers=max_workers,

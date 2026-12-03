@@ -15,6 +15,7 @@ msdatasets [-v | -vv] download <dataset_id>
                                [-r REV]
                                [--split NAME ...]
                                [--config NAME]
+                               [--member NAME ...]
                                [--force]
                                [--no-progress]
                                [--workers N]
@@ -28,6 +29,7 @@ msdatasets [-v | -vv] download <dataset_id>
 | `-r, --revision`   | Branch, tag or revision hash (default: `main`); not for repo specs        |
 | `--split NAME`     | Only this split; repeat for several. Server datasets only                 |
 | `--config NAME`    | Only this config. Server datasets only                                    |
+| `--member NAME`    | Only this member (run); repeat for several. Server datasets only (see [Picking members](#picking-members)) |
 | `--force`          | Re-download even if files are already cached                              |
 | `--no-progress`    | Suppress the progress bar                                                 |
 | `--workers N`      | Parallel downloads (default: `4`)                                         |
@@ -37,6 +39,47 @@ msdatasets [-v | -vv] download <dataset_id>
 
 Exit codes: `0` on success, `1` on dataset/revision-not-found, invalid
 name, or download error, `2` on argparse errors.
+
+### `msdatasets ls`
+
+```
+msdatasets [-v | -vv] ls <dataset_id>
+                         [-r REV]
+                         [--split NAME ...]
+                         [--config NAME]
+                         [--member NAME ...]
+```
+
+Lists the parts a download of a server dataset would fetch, with the
+members (runs) each one covers. Nothing is extracted or downloaded. The
+flags are `download`'s filters, so `ls` with `--member` previews what
+`download --member` fetches.
+
+```
+$ msdatasets ls my-lab/nine-species
+my-lab/nine-species@3f9c2a1b: 2 part(s)
+┏━━━━━━━━━━━━━━━━━━━┳━━━━━━━┳━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━━━━┓
+┃ Part              ┃ Split ┃ Config ┃ Kind    ┃ Size    ┃ Member     ┃ Spectra ┃ Acquisition ┃
+┡━━━━━━━━━━━━━━━━━━━╇━━━━━━━╇━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━━━┩
+│ nine_species.mszx │ train │ -      │ file    │ 18.2 MB │ yeast.msz  │    1200 │ DDA         │
+│                   │       │        │         │         │ human.msz  │    3400 │ DIA         │
+├───────────────────┼───────┼────────┼─────────┼─────────┼────────────┼─────────┼─────────────┤
+│ holdout.mszx      │ test  │ -      │ extract │ -       │ run_07.msz │     900 │ DDA         │
+└───────────────────┴───────┴────────┴─────────┴─────────┴────────────┴─────────┴─────────────┘
+```
+
+| Column        | Description                                                                 |
+|---------------|-----------------------------------------------------------------------------|
+| `Part`        | File name the part is saved as                                              |
+| `Split`, `Config` | The part's split and config (`-`: no config)                            |
+| `Kind`        | `file`: a whole stored archive; `extract`: extracted on the server          |
+| `Size`        | Size of the part; `-` for an `extract` part not yet extracted               |
+| `Member`      | Each member (run) the part covers, one row each, in archive order           |
+| `Spectra`     | Spectra in the member                                                       |
+| `Acquisition` | The member's acquisition type (`DDA`, `DIA`, ...)                           |
+
+Exit codes: `0` on success, `1` on dataset/revision-not-found, invalid
+name, or server error, `2` on argparse errors.
 
 ### `msdatasets upload`
 
@@ -107,6 +150,32 @@ or you press Ctrl-C, before the commit, the session is aborted.
 
 The new revision is `main`'s files plus the uploaded ones; an uploaded
 file replaces a file of the same name in the same split and config.
+
+## Picking members
+
+An `.mszx` archive can hold several runs, its **members** (e.g.
+`yeast.msz` and `human.msz` in `nine_species.mszx`). `msdatasets ls` lists
+them. `--member` (`member=` in Python) downloads only the members named:
+
+```bash
+msdatasets download my-lab/nine-species --member yeast --member human
+```
+
+- `NAME` matches a member with or without its `.msz` suffix: `yeast` is
+  `yeast.msz`.
+- `FILE:NAME` picks the member of one archive, when several archives have a
+  member of that name: `nine_species:yeast`. `FILE` is the archive's file
+  name or stem (`nine_species.mszx` or `nine_species`); the split is on the
+  last `:`.
+- Picking some members of an archive downloads one part per member, named
+  `{stem}.{member}.mszx` (e.g. `nine_species.yeast.mszx`), instead of the
+  whole archive. Picking every member gets the whole archive.
+- A member that matches nothing is skipped without an error; run `ls` with
+  the same `--member` flags to check what a download will fetch.
+
+`--member` combines with `--split` and `--config`: a part must pass every
+filter. The server extracts a picked member cheaply, by copying it out of
+the archive, and the download is checked against its sha256 as usual.
 
 ## Dataset identifiers
 
@@ -203,6 +272,7 @@ ds = download_dataset(
     split="train",  # or ["train", "test"]; default all splits
     config=None,  # optional config filter
     filenames=["file1.mzML"],  # optional subset
+    member=["yeast", "nine_species:human"],  # optional members (runs)
     store_as="mzml",  # mszx (default) | msz | mzml
     max_workers=8,
     force_download=False,
@@ -214,7 +284,29 @@ for path in ds:
 ```
 
 `Dataset` supports `len()`, indexing, and iteration over the downloaded
-`Path` objects.
+`Path` objects. `member` is described in [Picking members](#picking-members).
+
+### `get_manifest`
+
+Fetch a dataset's manifest, the parts a download would fetch, without
+downloading anything (what `msdatasets ls` prints). It takes
+`download_dataset`'s `revision`, `split`, `config`, `filenames` and
+`member` filters:
+
+```python
+from msdatasets import get_manifest
+
+manifest = get_manifest("my-lab/nine-species", member="yeast")
+print(manifest.full_name, manifest.revision)
+for part in manifest.parts:  # DatasetPart
+    print(part.filename, part.kind, part.split, part.config, part.size)
+    for m in part.members:  # PartMember, in archive order
+        print("  ", m.name, m.num_spectra, m.acquisition_type, m.source_file)
+```
+
+`part.member` is the member an `extract` part comes from (`None` for a
+whole archive, `kind == "file"`). Against a server that predates members,
+`part.members` is empty.
 
 ### `download_repo_dataset`
 
@@ -265,6 +357,7 @@ from msdatasets import load_dataset
 # Dataset names, repository specs, and HuggingFace specs all work; filenames come
 # from the [...] syntax.
 dataset = load_dataset("pride/PXD075509[19HCD_3.mzML]")
+dataset = load_dataset("my-lab/nine-species", member=["yeast"])  # server datasets
 dataset = load_dataset("hf/myorg/proteomics-bench")
 ```
 
