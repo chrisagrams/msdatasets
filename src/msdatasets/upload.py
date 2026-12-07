@@ -50,11 +50,6 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 
-from msdatasets._sync import run_sync
-from msdatasets._writes import NO_TIMEOUT as _NO_TIMEOUT
-from msdatasets._writes import TIMEOUT as _TIMEOUT
-from msdatasets._writes import check as _check
-from msdatasets._writes import require_key as _require_key
 from msdatasets.config import (
     api_endpoint,
     get_api_url,
@@ -76,6 +71,7 @@ from msdatasets.models import (
     UploadSessionRequest,
 )
 from msdatasets.refs import _get_refs, _put_tag, check_tag_name
+from msdatasets.utils import NO_TIMEOUT, TIMEOUT, check, require_key, run_sync
 
 log = logging.getLogger("msdatasets")
 
@@ -221,7 +217,7 @@ async def _ensure_dataset(
     namespace, slug = parse_dataset_name(name)
     resp = await client.get(api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}"))
     if resp.status_code != 404:
-        _check(resp, name, "look up")
+        check(resp, name, "look up")
         return
     if create is None:
         raise DatasetNotFoundError(
@@ -241,7 +237,7 @@ async def _ensure_dataset(
             f"Namespace {namespace} doesn't exist, so {name} can't be created. "
             f"Namespaces are created by the server's operator."
         )
-    _check(resp, name, "create")
+    check(resp, name, "create")
     log.info("Created dataset %s", name)
 
 
@@ -251,7 +247,7 @@ async def _commit(
     """POST the commit, retrying on network errors (it is idempotent)."""
     for attempt in range(1, _COMMIT_ATTEMPTS + 1):
         try:
-            return await client.post(url, headers=headers, timeout=_NO_TIMEOUT)
+            return await client.post(url, headers=headers, timeout=NO_TIMEOUT)
         except httpx.TransportError as exc:
             if attempt == _COMMIT_ATTEMPTS:
                 raise UploadError(f"Commit failed: {exc}") from exc
@@ -282,7 +278,7 @@ async def async_upload_dataset(
     namespace, slug = parse_dataset_name(name)
     if tag is not None:
         check_tag_name(tag)
-    key = _require_key(api_key)
+    key = require_key(api_key)
     entries = UploadFile.from_entries(files, split, config)
     headers = {"Authorization": f"Bearer {key}"}
     base = api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}")
@@ -300,7 +296,7 @@ async def async_upload_dataset(
     )
 
     owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=_TIMEOUT)
+    http = client or httpx.AsyncClient(timeout=TIMEOUT)
     try:
         await _ensure_dataset(http, name, headers, new_dataset)
         if tag is not None:
@@ -324,7 +320,7 @@ async def async_upload_dataset(
             ).model_dump(exclude_none=True),
             headers=headers,
         )
-        _check(resp, name, "open an upload session for")
+        check(resp, name, "open an upload session for")
         session = UploadSession.model_validate(resp.json())
         session_url = f"{base}/uploads/{quote(session.upload_id)}"
         log.info("Opened upload session %s", session.upload_id)
@@ -338,7 +334,7 @@ async def async_upload_dataset(
                 progress=progress,
                 api_key=key,
                 client=http,
-                timeout=_NO_TIMEOUT,
+                timeout=NO_TIMEOUT,
             )
             failed = [r for r in results if r.error is not None]
             for result in failed:
@@ -356,7 +352,7 @@ async def async_upload_dataset(
                 raise UploadError(f"Failed to upload {names}") from failed[0].error
 
             resp = await _commit(http, f"{session_url}/commit", headers)
-            _check(resp, name, "commit to")
+            check(resp, name, "commit to")
             committed = True
         finally:
             if not committed:
@@ -372,7 +368,7 @@ async def async_upload_dataset(
                     f"Committed {name}@{rev}, but could not tag it {tag}: {exc}"
                 ) from exc
         resp = await http.get(f"{base}/revisions/{quote(rev)}")
-        _check(resp, name, "read the new revision of")
+        check(resp, name, "read the new revision of")
         return Revision.model_validate(resp.json())
     finally:
         if owns_client:
@@ -505,17 +501,17 @@ async def async_update_dataset(
             "Nothing to update: give a name, a description or a card "
             "(dataset_name=, description=, card_md=)."
         )
-    key = _require_key(api_key)
+    key = require_key(api_key)
 
     owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=_TIMEOUT)
+    http = client or httpx.AsyncClient(timeout=TIMEOUT)
     try:
         resp = await http.patch(
             api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}"),
             json=changes,
             headers={"Authorization": f"Bearer {key}"},
         )
-        _check(resp, name, "update")
+        check(resp, name, "update")
         log.info("Updated %s: %s", name, ", ".join(changes))
         return DatasetInfo.model_validate(resp.json())
     finally:

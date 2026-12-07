@@ -21,11 +21,10 @@ from urllib.parse import quote
 
 import httpx
 
-from msdatasets._sync import run_sync
-from msdatasets._writes import TIMEOUT, check, require_key
 from msdatasets.config import api_endpoint, parse_dataset_name
 from msdatasets.exceptions import TagError
 from msdatasets.models import Ref
+from msdatasets.utils import TIMEOUT, check, require_key, run_sync
 
 log = logging.getLogger("msdatasets")
 
