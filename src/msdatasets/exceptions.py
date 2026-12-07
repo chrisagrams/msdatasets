@@ -25,3 +25,9 @@ class UploadError(Exception):
     """Raised when an upload or update fails: a refused session, a failed
     transfer, a refused commit or a refused change to a dataset. The
     message carries the server's explanation."""
+
+
+class TagError(UploadError):
+    """Raised when the server refuses a tag: the name is taken by another
+    revision, is ``main``, or looks like a revision hash. The message
+    carries the server's explanation."""

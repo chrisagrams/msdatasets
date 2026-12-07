@@ -160,6 +160,15 @@ class Revision(BaseModel):
     refs: list[str] = []
 
 
+class Ref(BaseModel):
+    """A ref of a server dataset: ``main`` or a tag, and the revision it names."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str
+    revision: str
+
+
 class DatasetCreateRequest(BaseModel):
     """Request body for creating a server dataset.
 
