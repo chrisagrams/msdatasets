@@ -91,6 +91,7 @@ msdatasets [-v | -vv] upload <dataset_id> FILE...
                              [--create [--name TEXT]
                                        [--description TEXT]
                                        [--card FILE]]
+                             [--tag TAG]
                              [--workers N]
                              [--no-progress]
 ```
@@ -110,12 +111,13 @@ admin API key in `MS_API_KEY` (see [Uploading](#uploading)); there is no
 | `--name TEXT`      | Display name of a dataset made by `--create`                 |
 | `--description TEXT` | Description of a dataset made by `--create`                |
 | `--card FILE`      | Markdown card of a dataset made by `--create`                |
+| `--tag TAG`        | Tag the new revision (see [Tagging revisions](#tagging-revisions)) |
 | `--workers N`      | Parallel uploads (default: `4`)                              |
 | `--no-progress`    | Suppress the hashing and upload progress bars                |
 
 Prints the new revision (`namespace/slug@rev`). Exit codes: `0` on
 success, `1` on a missing or rejected key, unknown dataset or namespace,
-invalid file or failed upload, `2` on argparse errors.
+invalid file, failed upload or refused tag, `2` on argparse errors.
 
 ### `msdatasets update`
 
@@ -143,6 +145,30 @@ license or tag value) is reported with the server's reason, which names the
 field. Exit codes: `0` on success, `1` on a missing or rejected key,
 unknown dataset or refused change, `2` on argparse errors (including no
 field to change).
+
+### `msdatasets tag`
+
+```
+msdatasets [-v | -vv] tag <dataset_id> TAG [-r REV]
+msdatasets [-v | -vv] tag <dataset_id> TAG --delete
+msdatasets [-v | -vv] tag <dataset_id> --list
+```
+
+Tags a revision of a server dataset, lists its refs, or deletes a tag (see
+[Tagging revisions](#tagging-revisions)). Tagging and deleting need an
+admin API key in `MS_API_KEY`, like `upload`; listing doesn't.
+
+| Flag             | Description                                                    |
+|------------------|----------------------------------------------------------------|
+| `dataset_id`     | Dataset name, `namespace/slug`                                 |
+| `TAG`            | Tag name, e.g. `v1.0`                                          |
+| `-r, --revision` | Revision hash or ref to tag (default: `main`)                  |
+| `-l, --list`     | Print `main` and the tags, with the revision each names        |
+| `-d, --delete`   | Delete `TAG`; the revision stays                               |
+
+Exit codes: `0` on success, `1` on a missing or rejected key, unknown
+dataset, revision or tag, invalid tag name, or a tag that already names
+another revision, `2` on argparse errors.
 
 ## Uploading
 
@@ -184,6 +210,29 @@ or you press Ctrl-C, before the commit, the session is aborted.
 
 The new revision is `main`'s files plus the uploaded ones; an uploaded
 file replaces a file of the same name in the same split and config.
+
+## Tagging revisions
+
+Every upload makes a new revision and moves `main` to it. A **tag**, such
+as `v1.0`, names one revision for good, so a release can still be
+downloaded after later uploads with `-r v1.0` (`revision="v1.0"`):
+
+```bash
+msdatasets upload my-lab/my-dataset *.mszx -m "v1.0" --tag v1.0  # upload and tag
+msdatasets tag my-lab/my-dataset v1.0                 # tag main
+msdatasets tag my-lab/my-dataset v1.0 -r 3f9c2a1b7d4e # tag a revision or ref
+msdatasets tag my-lab/my-dataset --list               # main and the tags
+msdatasets tag my-lab/my-dataset v1.0 --delete        # the revision stays
+```
+
+- Tags never move. Tagging the revision a tag already names does nothing;
+  tagging another one fails with the revision the tag names
+  (`TagError`). Delete the tag first to reuse its name.
+- A tag name is 1 to 128 letters, digits, `.`, `_` or `-`. It can't be
+  `main`, or 12 hex digits, which would read as a revision hash.
+- `upload --tag` checks the tag is free before anything is hashed or
+  sent, then tags the committed revision. If tagging fails after the
+  commit, the error names the committed revision, which stays.
 
 ## Picking members
 
@@ -436,9 +485,10 @@ rev = upload_dataset(
     dataset_name=None,  # name, description and card of a created dataset
     description=None,
     card_md=None,
+    tag=None,  # e.g. "v1.0": tag the new revision
     show_progress=True,
 )
-print(rev.rev, rev.parent, rev.created_by)
+print(rev.rev, rev.parent, rev.created_by, rev.refs)
 ```
 
 `async_upload_dataset` is the same, as a coroutine.
@@ -465,6 +515,27 @@ print(info.license, info.tags)
 At least one field must be given (`ValueError` otherwise).
 `async_update_dataset` is the same, as a coroutine.
 
+### `tag_revision`, `list_refs`, `delete_tag`
+
+Tag a revision, list a dataset's refs, or delete a tag (see
+[Tagging revisions](#tagging-revisions)):
+
+```python
+from msdatasets import delete_tag, list_refs, tag_revision
+
+ref = tag_revision("my-lab/my-dataset", "v1.0")  # tags main
+ref = tag_revision("my-lab/my-dataset", "v0.9", revision="3f9c2a1b7d4e")
+print(ref.name, ref.revision)
+
+for ref in list_refs("my-lab/my-dataset"):  # main and the tags
+    print(ref.name, ref.revision)
+
+delete_tag("my-lab/my-dataset", "v0.9")
+```
+
+`tag_revision` and `delete_tag` take `api_key=` (default: `MS_API_KEY`);
+`list_refs` needs no key.
+
 ### Async API and Jupyter
 
 The functions above start their own event loop, so they can't be called
@@ -481,6 +552,9 @@ variant that takes the same arguments:
 | `load_repo_dataset`     | `async_load_repo_dataset`     |
 | `upload_dataset`        | `async_upload_dataset`        |
 | `update_dataset`        | `async_update_dataset`        |
+| `tag_revision`          | `async_tag_revision`          |
+| `list_refs`             | `async_list_refs`             |
+| `delete_tag`            | `async_delete_tag`            |
 
 ```python
 from msdatasets import async_load_dataset
@@ -509,3 +583,5 @@ and `load_hf_dataset` don't use an event loop and work anywhere;
 - `UploadError` — a transfer failed or the server refused the upload or an
   update, with the server's reason (e.g. which file's hash didn't match, or
   which card field is invalid).
+- `TagError` — the server refused a tag: the name already names another
+  revision (the message names it). A subclass of `UploadError`.

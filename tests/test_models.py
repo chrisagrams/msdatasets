@@ -13,6 +13,7 @@ from msdatasets.models import (
     RepoImportEvent,
     RepoImportStatus,
     RepoSource,
+    TagRequest,
     TaskEvent,
 )
 
@@ -191,3 +192,35 @@ class TestDatasetPartMembers:
         )
         assert member.acquisition_type == "PRM"
         assert member.source_file is None
+
+
+class TestTagRequest:
+    def test_body_is_the_revision_only(self):
+        """The tag goes in the URL path, not the body."""
+        assert TagRequest(tag="v1.0").model_dump() == {"revision": "main"}
+        request = TagRequest(tag="v1.0", revision="0123456789ab")
+        assert request.tag == "v1.0"
+        assert request.model_dump() == {"revision": "0123456789ab"}
+
+    @pytest.mark.parametrize("tag", ["v1.0", "release_2", "A-b.C", "x" * 128])
+    def test_valid_tags(self, tag):
+        assert TagRequest(tag=tag).tag == tag
+
+    @pytest.mark.parametrize(
+        ("tag", "match"),
+        [
+            ("main", "main isn't a tag"),
+            ("0123456789ab", "revision hash"),
+            ("a/b", "pattern"),
+            ("v 1", "pattern"),
+            ("", "at least 1"),
+            ("x" * 129, "at most 128"),
+        ],
+    )
+    def test_invalid_tags(self, tag, match):
+        with pytest.raises(ValidationError, match=match):
+            TagRequest(tag=tag)
+
+    def test_uppercase_hex_is_a_tag(self):
+        """The server's revision hashes are lowercase."""
+        assert TagRequest(tag="0123456789AB").tag == "0123456789AB"

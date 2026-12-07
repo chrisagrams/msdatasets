@@ -95,12 +95,15 @@ export MS_API_KEY=msd_...
 msdatasets upload my-lab/my-dataset run_01.mszx run_02.mszx -m "Add runs"
 msdatasets upload my-lab/new-dataset run_01.mszx --create --name "New dataset"
 msdatasets update my-lab/new-dataset --description "Pilot runs" --card README.md
+msdatasets upload my-lab/my-dataset *.mszx -m "v1.0" --tag v1.0
+msdatasets tag my-lab/my-dataset --list
 ```
 
 ```python
-from msdatasets import upload_dataset
+from msdatasets import tag_revision, upload_dataset
 
 rev = upload_dataset("my-lab/my-dataset", ["run_01.mszx"], message="Add run")
+tag_revision("my-lab/my-dataset", "v1.0")  # tag main, to download as revision="v1.0"
 ```
 
 ### PyTorch

@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class RepoSource(str, enum.Enum):
@@ -158,6 +158,44 @@ class Revision(BaseModel):
     created_by: str | None = None
     created_at: datetime
     refs: list[str] = []
+
+
+class Ref(BaseModel):
+    """A ref of a server dataset: ``main`` or a tag, and the revision it names."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str
+    revision: str
+
+
+#: The ref that follows the latest commit; never a tag.
+MAIN = "main"
+
+
+class TagRequest(BaseModel):
+    """A request to tag a revision: ``PUT .../refs/{tag}`` with body
+    ``{"revision": ...}``.
+
+    *tag* goes in the path, so it isn't in the body (`model_dump`).  It is
+    checked against the server's rules: 1 to 128 letters, digits, ``.``,
+    ``_`` or ``-`` (``REF_PATTERN``), not ``main``, and not 12 hex digits,
+    which the server reads as a revision hash (``REV_PATTERN``).
+    """
+
+    tag: str = Field(
+        exclude=True, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.-]+$"
+    )
+    revision: str = Field(MAIN, description="A `rev`, or the name of another ref.")
+
+    @field_validator("tag")
+    @classmethod
+    def _not_main_or_a_rev(cls, tag: str) -> str:
+        if tag == MAIN:
+            raise ValueError("main isn't a tag: it moves only by commits")
+        if re.fullmatch(r"[0-9a-f]{12}", tag):
+            raise ValueError("it would read as a revision hash")
+        return tag
 
 
 class DatasetCreateRequest(BaseModel):

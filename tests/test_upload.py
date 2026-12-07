@@ -20,6 +20,7 @@ from msdatasets.cli import main
 from msdatasets.exceptions import (
     AuthenticationError,
     DatasetNotFoundError,
+    TagError,
     UploadError,
 )
 from msdatasets.upload import UploadFile, async_upload_dataset, upload_dataset
@@ -55,6 +56,7 @@ class FakeServer:
         self.exists = True
         self.namespaces = {"lab"}
         self.created: dict[str, Any] | None = None
+        self.refs: dict[str, str] = {"main": "aaaaaaaaaaaa"}
         # Overrides: path suffix -> response factory.
         self.overrides: dict[str, Callable[[httpx.Request], httpx.Response]] = {}
 
@@ -85,6 +87,20 @@ class FakeServer:
             return httpx.Response(200, json={"namespace": "lab", "slug": "ds"})
         if not self.exists and path.startswith(BASE):
             return httpx.Response(404, json={"detail": "Dataset not found"})
+        if request.method == "GET" and path == f"{BASE}/refs":
+            refs = sorted(self.refs.items())
+            return httpx.Response(
+                200, json=[{"name": n, "revision": r} for n, r in refs]
+            )
+        if request.method == "PUT" and path.startswith(f"{BASE}/refs/"):
+            tag = path.rsplit("/", 1)[1]
+            rev = json.loads(request.content)["revision"]
+            if tag in self.refs and self.refs[tag] != rev:
+                return httpx.Response(
+                    409, json={"detail": f"{tag} already tags revision {rev}"}
+                )
+            self.refs[tag] = rev
+            return httpx.Response(200, json={"name": tag, "revision": rev})
         if request.method == "POST" and path == f"{BASE}/uploads":
             body = json.loads(request.content)
             self.declared, self.message = body["files"], body["message"]
@@ -121,6 +137,7 @@ class FakeServer:
                     return httpx.Response(
                         422, json={"detail": f"{f['path']}: SHA-256 is wrong"}
                     )
+            self.refs["main"] = REV
             return httpx.Response(200, json={"revision": REV})
         if request.method == "DELETE" and path == SESSION:
             self.aborted = True
@@ -134,7 +151,7 @@ class FakeServer:
                     "message": self.message,
                     "created_by": "ci",
                     "created_at": "2026-12-02T12:00:00",
-                    "refs": ["main"],
+                    "refs": sorted(n for n, r in self.refs.items() if r == REV),
                     "items": [],
                 },
             )
@@ -557,3 +574,65 @@ def test_cli_upload_missing_card(
 async def test_upload_dataset_in_running_loop_points_to_async(tmp_path):
     with pytest.raises(RuntimeError, match="await async_upload_dataset"):
         upload_dataset("lab/ds", [tmp_path / "a.mszx"], api_key="msd_x")
+
+
+def test_tag_tags_the_new_revision(server: FakeServer, files: list[Path]) -> None:
+    revision = run(server, "lab/ds", files, tag="v1.0", api_key=KEY)
+    assert revision.refs == ["main", "v1.0"]
+    assert server.refs["v1.0"] == REV
+    put = next(r for r in server.requests if r.method == "PUT")
+    assert put.url.path == f"{BASE}/refs/v1.0"
+    assert put.headers["Authorization"] == f"Bearer {KEY}"
+    assert json.loads(put.content) == {"revision": REV}
+
+
+def test_taken_tag_fails_before_anything_is_uploaded(
+    server: FakeServer, files: list[Path]
+) -> None:
+    server.refs["v1.0"] = "aaaaaaaaaaaa"
+    with pytest.raises(TagError, match="v1.0 already names revision aaaaaaaaaaaa"):
+        run(server, "lab/ds", files, tag="v1.0", api_key=KEY)
+    assert [r.url.path for r in server.requests] == [BASE, f"{BASE}/refs"]
+    assert server.commits == 0
+
+
+@pytest.mark.parametrize("tag", ["main", "0123456789ab", "a/b", ""])
+def test_invalid_tag_fails_before_any_request(
+    server: FakeServer, files: list[Path], tag: str
+) -> None:
+    with pytest.raises(ValueError):
+        run(server, "lab/ds", files, tag=tag, api_key=KEY)
+    assert server.requests == []
+
+
+def test_failed_tag_names_the_committed_revision(
+    server: FakeServer, files: list[Path]
+) -> None:
+    server.overrides["/refs/v1.0"] = lambda r: httpx.Response(
+        409, json={"detail": "v1.0 already tags revision bbbbbbbbbbbb"}
+    )
+    with pytest.raises(TagError, match=f"Committed lab/ds@{REV}") as info:
+        run(server, "lab/ds", files, tag="v1.0", api_key=KEY)
+    assert "bbbbbbbbbbbb" in str(info.value)
+    assert server.commits == 1
+    assert not server.aborted
+
+
+def test_cli_upload_tag(
+    server: FakeServer,
+    files: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(server.handler)
+    monkeypatch.setattr(
+        upload_module.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=transport, **kw),
+    )
+    monkeypatch.setenv("MS_API_KEY", KEY)
+    argv = ["upload", "lab/ds", *map(str, files), "--tag", "v1.0", "--no-progress"]
+    assert main(argv) == 0
+    assert f"lab/ds@{REV}: 2 file(s) committed, tagged v1.0" in capsys.readouterr().err
+    assert server.refs["v1.0"] == REV

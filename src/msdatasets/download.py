@@ -29,7 +29,6 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 
-from msdatasets._sync import run_sync
 from msdatasets.client import (
     ensure_all_extracted,
     ensure_extracted,
@@ -46,6 +45,7 @@ from msdatasets.models import (
     RepoImportStatus,
     RepoSource,
 )
+from msdatasets.utils import run_sync
 
 StoreFormat = Literal["mszx", "msz", "mzml"]
 

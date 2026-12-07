@@ -8,6 +8,7 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
+from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
@@ -23,10 +24,12 @@ from msdatasets.exceptions import (
     AuthenticationError,
     DatasetNotFoundError,
     DownloadError,
+    TagError,
     UploadError,
 )
 from msdatasets.hf import download_hf_dataset
-from msdatasets.models import Manifest
+from msdatasets.models import MAIN, Manifest, Ref
+from msdatasets.refs import delete_tag, list_refs, tag_revision
 from msdatasets.upload import DEFAULT_SPLIT, update_dataset, upload_dataset
 
 _MEMBER_HELP = (
@@ -232,6 +235,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Markdown file with the card of a dataset made by --create",
     )
     up_parser.add_argument(
+        "--tag",
+        default=None,
+        metavar="TAG",
+        help=(
+            "Tag the new revision, e.g. v1.0, so it can be downloaded with "
+            "-r v1.0. Checked to be free before anything is uploaded"
+        ),
+    )
+    up_parser.add_argument(
         "--workers",
         type=int,
         default=4,
@@ -278,6 +290,34 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
 
+    tag_parser = subparsers.add_parser(
+        "tag",
+        help="Tag a revision of a server dataset, or list or delete its tags",
+        description=(
+            "Tag a revision of a server dataset (main by default), so it can "
+            "be downloaded with -r TAG. Tags never move. --list shows main "
+            "and the tags; --delete deletes a tag (the revision stays). "
+            "Tagging and deleting need an admin API key in MS_API_KEY (ask "
+            "the server's operator)."
+        ),
+    )
+    tag_parser.add_argument("dataset_id", help="Dataset name, e.g. 'my-lab/my-dataset'")
+    tag_parser.add_argument("tag", nargs="?", default=None, help="Tag, e.g. v1.0")
+    tag_parser.add_argument(
+        "-r",
+        "--revision",
+        default=None,
+        metavar="REV",
+        help=f"Revision hash or ref to tag (default: {MAIN})",
+    )
+    tag_action = tag_parser.add_mutually_exclusive_group()
+    tag_action.add_argument(
+        "-l", "--list", action="store_true", help="List main and the tags"
+    )
+    tag_action.add_argument(
+        "-d", "--delete", action="store_true", help="Delete the tag"
+    )
+
     args = parser.parse_args(argv)
 
     _configure_logging(args.verbose)
@@ -298,8 +338,35 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_update(args)
     if args.command == "ls":
         return _cmd_ls(args)
+    if args.command == "tag":
+        if args.list and (args.tag is not None or args.revision is not None):
+            tag_parser.error("--list takes no TAG or --revision")
+        if not args.list and args.tag is None:
+            tag_parser.error("give a TAG, or --list")
+        if args.delete and args.revision is not None:
+            tag_parser.error("--delete takes no --revision")
+        return _cmd_tag(args)
 
     return 0
+
+
+def _message(exc: Exception) -> str:
+    """*exc* as one line for an error message.
+
+    A pydantic `ValidationError` (a request model refusing an argument)
+    becomes ``invalid <field> <value>: <reason>`` per problem, without
+    pydantic's multi-line layout and docs link.
+    """
+    if not isinstance(exc, ValidationError):
+        return str(exc)
+    problems = []
+    for error in exc.errors():
+        field = ".".join(map(str, error["loc"]))
+        # A validator's ValueError reads "Value error, ..."; use its own text.
+        is_value_error = error["type"] == "value_error"
+        reason = str(error["ctx"]["error"]) if is_value_error else error["msg"]
+        problems.append(f"invalid {field} {error['input']!r}: {reason}")
+    return "; ".join(problems)
 
 
 def _configure_logging(verbosity: int) -> None:
@@ -391,7 +458,7 @@ def _cmd_download(args: argparse.Namespace) -> int:
         console.print(f"[bold red]Error:[/] {message}")
         return 1
     except (DownloadError, ValueError) as exc:
-        console.print(f"[bold red]Error:[/] {exc}")
+        console.print(f"[bold red]Error:[/] {_message(exc)}")
         return 1
 
     name = ds.full_name or ds.dataset_name or ds.dataset_id
@@ -417,7 +484,7 @@ def _cmd_ls(args: argparse.Namespace) -> int:
         err.print(f"[bold red]Error:[/] {message}")
         return 1
     except (DownloadError, ValueError) as exc:
-        err.print(f"[bold red]Error:[/] {exc}")
+        err.print(f"[bold red]Error:[/] {_message(exc)}")
         return 1
 
     Console().print(_parts_table(manifest))
@@ -487,6 +554,7 @@ def _cmd_upload(args: argparse.Namespace) -> int:
             dataset_name=args.dataset_name,
             description=args.description,
             card_md=card_md,
+            tag=args.tag,
             show_progress=not args.no_progress,
         )
     except (
@@ -496,11 +564,12 @@ def _cmd_upload(args: argparse.Namespace) -> int:
         ValueError,
         OSError,
     ) as exc:
-        console.print(f"[bold red]Error:[/] {exc}")
+        console.print(f"[bold red]Error:[/] {_message(exc)}")
         return 1
+    tagged = f", tagged {args.tag}" if args.tag else ""
     console.print(
         f"[bold green]Done![/] {args.dataset_id}@{revision.rev}: "
-        f"{len(args.files)} file(s) committed"
+        f"{len(args.files)} file(s) committed{tagged}"
     )
     return 0
 
@@ -523,7 +592,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
         ValueError,
         OSError,
     ) as exc:
-        console.print(f"[bold red]Error:[/] {exc}")
+        console.print(f"[bold red]Error:[/] {_message(exc)}")
         return 1
     changed = [
         field
@@ -538,6 +607,45 @@ def _cmd_update(args: argparse.Namespace) -> int:
         f"[bold green]Done![/] {dataset.full_name}: updated {', '.join(changed)}"
     )
     return 0
+
+
+def _cmd_tag(args: argparse.Namespace) -> int:
+    """Handle the ``tag`` subcommand."""
+    console = Console(stderr=True)
+    try:
+        if args.list:
+            refs = list_refs(args.dataset_id)
+            Console().print(_refs_table(args.dataset_id, refs))
+            return 0
+        if args.delete:
+            delete_tag(args.dataset_id, args.tag)
+            console.print(
+                f"[bold green]Done![/] deleted tag {args.tag} of {args.dataset_id}"
+            )
+            return 0
+        ref = tag_revision(args.dataset_id, args.tag, args.revision or MAIN)
+    except (
+        AuthenticationError,
+        DatasetNotFoundError,
+        TagError,
+        ValueError,
+    ) as exc:
+        console.print(f"[bold red]Error:[/] {_message(exc)}")
+        return 1
+    console.print(
+        f"[bold green]Done![/] {args.dataset_id}@{ref.revision} is tagged {ref.name}"
+    )
+    return 0
+
+
+def _refs_table(name: str, refs: list[Ref]) -> Table:
+    """A table of a dataset's refs, ``main`` first."""
+    table = Table(title=f"{name}: {len(refs)} ref(s)", title_justify="left")
+    table.add_column("Ref")
+    table.add_column("Revision")
+    for ref in sorted(refs, key=lambda r: (r.name != MAIN, r.name)):
+        table.add_row(ref.name, ref.revision)
+    return table
 
 
 if __name__ == "__main__":

@@ -15,6 +15,10 @@ Follows the server's upload-session flow:
 If anything fails, or the upload is interrupted, before the commit
 succeeds, the session is aborted (``DELETE .../uploads/{upload_id}``).
 
+With ``tag=``, the new revision is then tagged
+(``PUT /api/v1/datasets/{namespace}/{slug}/refs/{tag}``); the tag is
+checked to be free before anything is uploaded.
+
 `update_dataset` changes an existing dataset's name, description or card
 (``PATCH /api/v1/datasets/{namespace}/{slug}``).
 
@@ -46,17 +50,15 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 
-from msdatasets._sync import run_sync
-from msdatasets.client import error_detail
 from msdatasets.config import (
     api_endpoint,
-    get_api_key,
     get_api_url,
     parse_dataset_name,
 )
 from msdatasets.exceptions import (
     AuthenticationError,
     DatasetNotFoundError,
+    TagError,
     UploadError,
 )
 from msdatasets.models import (
@@ -64,10 +66,13 @@ from msdatasets.models import (
     DatasetInfo,
     DatasetUpdateRequest,
     Revision,
+    TagRequest,
     UploadFileDeclaration,
     UploadSession,
     UploadSessionRequest,
 )
+from msdatasets.refs import async_list_refs, async_tag_revision
+from msdatasets.utils import NO_TIMEOUT, TIMEOUT, check, require_key, run_sync
 
 log = logging.getLogger("msdatasets")
 
@@ -78,11 +83,6 @@ UploadEntry = str | Path | tuple[str | Path, str] | tuple[str | Path, str, str |
 
 _CHUNK = 1 << 20
 _COMMIT_ATTEMPTS = 3
-# Opening, aborting and reading are quick; transfers and the commit (which
-# hashes and indexes every file on the server) are not, so they don't time
-# out once connected.
-_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
-_NO_TIMEOUT = httpx.Timeout(None, connect=10.0)
 
 
 @dataclass(frozen=True)
@@ -167,20 +167,6 @@ class UploadFile:
         )
 
 
-def _check(resp: httpx.Response, name: str, action: str) -> None:
-    """Raise the right error for a failed response; return if it succeeded."""
-    if resp.status_code == 401:
-        raise AuthenticationError(
-            f"The server rejected the API key (revoked, expired or wrong) "
-            f"while trying to {action} {name}."
-        )
-    detail = error_detail(resp) or f"HTTP {resp.status_code}"
-    if resp.status_code == 404:
-        raise DatasetNotFoundError(f"{detail}: {name}")
-    if resp.status_code >= 400:
-        raise UploadError(f"Could not {action} {name}: {detail}")
-
-
 class _RichUploadProgress:
     """Hashing and upload bars on a rich `Progress`; also mstransfer's
     `BatchProgressCallback` for the uploads."""
@@ -212,18 +198,6 @@ class _RichUploadProgress:
             self._progress.update(task, description=f"[red]upload {name} (error)")
 
 
-def _require_key(api_key: str | None) -> str:
-    """The admin API key (*api_key* or ``MS_API_KEY``), or
-    `AuthenticationError` if there is none."""
-    key = get_api_key(api_key)
-    if key is None:
-        raise AuthenticationError(
-            "No API key: pass api_key= or set MS_API_KEY. Admin keys are "
-            "minted by the server's operator."
-        )
-    return key
-
-
 async def _abort(client: httpx.AsyncClient, url: str, headers: dict[str, str]) -> None:
     """Abort a session, best effort."""
     try:
@@ -244,7 +218,7 @@ async def _ensure_dataset(
     namespace, slug = parse_dataset_name(name)
     resp = await client.get(api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}"))
     if resp.status_code != 404:
-        _check(resp, name, "look up")
+        check(resp, name, "look up")
         return
     if create is None:
         raise DatasetNotFoundError(
@@ -264,7 +238,7 @@ async def _ensure_dataset(
             f"Namespace {namespace} doesn't exist, so {name} can't be created. "
             f"Namespaces are created by the server's operator."
         )
-    _check(resp, name, "create")
+    check(resp, name, "create")
     log.info("Created dataset %s", name)
 
 
@@ -274,7 +248,7 @@ async def _commit(
     """POST the commit, retrying on network errors (it is idempotent)."""
     for attempt in range(1, _COMMIT_ATTEMPTS + 1):
         try:
-            return await client.post(url, headers=headers, timeout=_NO_TIMEOUT)
+            return await client.post(url, headers=headers, timeout=NO_TIMEOUT)
         except httpx.TransportError as exc:
             if attempt == _COMMIT_ATTEMPTS:
                 raise UploadError(f"Commit failed: {exc}") from exc
@@ -296,13 +270,16 @@ async def async_upload_dataset(
     dataset_name: str | None = None,
     description: str | None = None,
     card_md: str | None = None,
+    tag: str | None = None,
     progress: _RichUploadProgress | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> Revision:
     """Async `upload_dataset`.  *client* is used for every request, the
     file transfers included."""
     namespace, slug = parse_dataset_name(name)
-    key = _require_key(api_key)
+    if tag is not None:
+        TagRequest(tag=tag)  # Refuse a bad tag name before anything is sent.
+    key = require_key(api_key)
     entries = UploadFile.from_entries(files, split, config)
     headers = {"Authorization": f"Bearer {key}"}
     base = api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}")
@@ -320,9 +297,18 @@ async def async_upload_dataset(
     )
 
     owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=_TIMEOUT)
+    http = client or httpx.AsyncClient(timeout=TIMEOUT)
     try:
         await _ensure_dataset(http, name, headers, new_dataset)
+        if tag is not None:
+            # Tags never move, so a taken tag would fail after the commit.
+            refs = await async_list_refs(name, client=http)
+            taken = {r.name: r.revision for r in refs}
+            if tag in taken:
+                raise TagError(
+                    f"Tag {tag} already names revision {taken[tag]} of {name}: "
+                    f"pick another tag, or delete it first."
+                )
 
         hashed = []
         for file in entries:
@@ -336,7 +322,7 @@ async def async_upload_dataset(
             ).model_dump(exclude_none=True),
             headers=headers,
         )
-        _check(resp, name, "open an upload session for")
+        check(resp, name, "open an upload session for")
         session = UploadSession.model_validate(resp.json())
         session_url = f"{base}/uploads/{quote(session.upload_id)}"
         log.info("Opened upload session %s", session.upload_id)
@@ -350,7 +336,7 @@ async def async_upload_dataset(
                 progress=progress,
                 api_key=key,
                 client=http,
-                timeout=_NO_TIMEOUT,
+                timeout=NO_TIMEOUT,
             )
             failed = [r for r in results if r.error is not None]
             for result in failed:
@@ -368,7 +354,7 @@ async def async_upload_dataset(
                 raise UploadError(f"Failed to upload {names}") from failed[0].error
 
             resp = await _commit(http, f"{session_url}/commit", headers)
-            _check(resp, name, "commit to")
+            check(resp, name, "commit to")
             committed = True
         finally:
             if not committed:
@@ -376,8 +362,15 @@ async def async_upload_dataset(
 
         rev = resp.json()["revision"]
         log.info("Committed %s@%s", name, rev)
+        if tag is not None:
+            try:
+                await async_tag_revision(name, tag, rev, api_key=key, client=http)
+            except (TagError, DatasetNotFoundError, httpx.HTTPError) as exc:
+                raise TagError(
+                    f"Committed {name}@{rev}, but could not tag it {tag}: {exc}"
+                ) from exc
         resp = await http.get(f"{base}/revisions/{quote(rev)}")
-        _check(resp, name, "read the new revision of")
+        check(resp, name, "read the new revision of")
         return Revision.model_validate(resp.json())
     finally:
         if owns_client:
@@ -397,6 +390,7 @@ def upload_dataset(
     dataset_name: str | None = None,
     description: str | None = None,
     card_md: str | None = None,
+    tag: str | None = None,
     show_progress: bool = False,
 ) -> Revision:
     """Upload MSZX files to the server dataset *name* as a new revision.
@@ -428,10 +422,14 @@ def upload_dataset(
     dataset_name, description, card_md:
         Display name, description and Markdown card of a dataset created
         by *create*; ignored if the dataset exists.
+    tag:
+        Tag the new revision, e.g. ``v1.0``, so it can be downloaded with
+        ``revision="v1.0"``.  Checked to be a valid name not already used
+        before anything is uploaded.
     show_progress:
         Show hashing and upload progress bars.
 
-    Returns the committed `Revision`.
+    Returns the committed `Revision` (with *tag* in its ``refs``).
 
     Raises
     ------
@@ -444,8 +442,13 @@ def upload_dataset(
     UploadError
         A transfer failed or the server refused the commit, e.g. because a
         file changed after it was hashed (the message names the file).
+    TagError
+        *tag* already names a revision (raised before any file is hashed
+        or sent), or tagging the committed revision failed (the message
+        names the revision, which stays committed).
     ValueError
-        A file is missing, not ``.mszx``, or two share a name.
+        A file is missing, not ``.mszx``, or two share a name, or *tag*
+        isn't a valid tag name.
 
     Can't be called while an event loop is running (as in Jupyter):
     await `async_upload_dataset` there.
@@ -474,6 +477,7 @@ def upload_dataset(
                 dataset_name=dataset_name,
                 description=description,
                 card_md=card_md,
+                tag=tag,
                 progress=callbacks,
             ),
             "async_upload_dataset",
@@ -499,17 +503,17 @@ async def async_update_dataset(
             "Nothing to update: give a name, a description or a card "
             "(dataset_name=, description=, card_md=)."
         )
-    key = _require_key(api_key)
+    key = require_key(api_key)
 
     owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=_TIMEOUT)
+    http = client or httpx.AsyncClient(timeout=TIMEOUT)
     try:
         resp = await http.patch(
             api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}"),
             json=changes,
             headers={"Authorization": f"Bearer {key}"},
         )
-        _check(resp, name, "update")
+        check(resp, name, "update")
         log.info("Updated %s: %s", name, ", ".join(changes))
         return DatasetInfo.model_validate(resp.json())
     finally:
