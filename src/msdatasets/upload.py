@@ -66,11 +66,12 @@ from msdatasets.models import (
     DatasetInfo,
     DatasetUpdateRequest,
     Revision,
+    TagRequest,
     UploadFileDeclaration,
     UploadSession,
     UploadSessionRequest,
 )
-from msdatasets.refs import _get_refs, _put_tag, check_tag_name
+from msdatasets.refs import _get_refs, _put_tag
 from msdatasets.utils import NO_TIMEOUT, TIMEOUT, check, require_key, run_sync
 
 log = logging.getLogger("msdatasets")
@@ -276,8 +277,7 @@ async def async_upload_dataset(
     """Async `upload_dataset`.  *client* is used for every request, the
     file transfers included."""
     namespace, slug = parse_dataset_name(name)
-    if tag is not None:
-        check_tag_name(tag)
+    tag_req = TagRequest(tag=tag) if tag is not None else None
     key = require_key(api_key)
     entries = UploadFile.from_entries(files, split, config)
     headers = {"Authorization": f"Bearer {key}"}
@@ -299,12 +299,12 @@ async def async_upload_dataset(
     http = client or httpx.AsyncClient(timeout=TIMEOUT)
     try:
         await _ensure_dataset(http, name, headers, new_dataset)
-        if tag is not None:
+        if tag_req is not None:
             # Tags never move, so a taken tag would fail after the commit.
             taken = {r.name: r.revision for r in await _get_refs(http, name)}
-            if tag in taken:
+            if tag_req.tag in taken:
                 raise TagError(
-                    f"Tag {tag} already names revision {taken[tag]} of {name}: "
+                    f"Tag {tag} already names revision {taken[tag_req.tag]} of {name}: "
                     f"pick another tag, or delete it first."
                 )
 
@@ -360,9 +360,10 @@ async def async_upload_dataset(
 
         rev = resp.json()["revision"]
         log.info("Committed %s@%s", name, rev)
-        if tag is not None:
+        if tag_req is not None:
+            tag_req = tag_req.model_copy(update={"revision": rev})
             try:
-                await _put_tag(http, name, tag, rev, key)
+                await _put_tag(http, name, tag_req, key)
             except (TagError, DatasetNotFoundError, httpx.HTTPError) as exc:
                 raise TagError(
                     f"Committed {name}@{rev}, but could not tag it {tag}: {exc}"

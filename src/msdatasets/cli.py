@@ -8,6 +8,7 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
+from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
@@ -27,8 +28,8 @@ from msdatasets.exceptions import (
     UploadError,
 )
 from msdatasets.hf import download_hf_dataset
-from msdatasets.models import Manifest, Ref
-from msdatasets.refs import MAIN, delete_tag, list_refs, tag_revision
+from msdatasets.models import MAIN, Manifest, Ref
+from msdatasets.refs import delete_tag, list_refs, tag_revision
 from msdatasets.upload import DEFAULT_SPLIT, update_dataset, upload_dataset
 
 _MEMBER_HELP = (
@@ -349,6 +350,25 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _message(exc: Exception) -> str:
+    """*exc* as one line for an error message.
+
+    A pydantic `ValidationError` (a request model refusing an argument)
+    becomes ``invalid <field> <value>: <reason>`` per problem, without
+    pydantic's multi-line layout and docs link.
+    """
+    if not isinstance(exc, ValidationError):
+        return str(exc)
+    problems = []
+    for error in exc.errors():
+        field = ".".join(map(str, error["loc"]))
+        # A validator's ValueError reads "Value error, ..."; use its own text.
+        is_value_error = error["type"] == "value_error"
+        reason = str(error["ctx"]["error"]) if is_value_error else error["msg"]
+        problems.append(f"invalid {field} {error['input']!r}: {reason}")
+    return "; ".join(problems)
+
+
 def _configure_logging(verbosity: int) -> None:
     """Set up the ``msdatasets`` logger based on CLI verbosity."""
     if verbosity == 0:
@@ -438,7 +458,7 @@ def _cmd_download(args: argparse.Namespace) -> int:
         console.print(f"[bold red]Error:[/] {message}")
         return 1
     except (DownloadError, ValueError) as exc:
-        console.print(f"[bold red]Error:[/] {exc}")
+        console.print(f"[bold red]Error:[/] {_message(exc)}")
         return 1
 
     name = ds.full_name or ds.dataset_name or ds.dataset_id
@@ -464,7 +484,7 @@ def _cmd_ls(args: argparse.Namespace) -> int:
         err.print(f"[bold red]Error:[/] {message}")
         return 1
     except (DownloadError, ValueError) as exc:
-        err.print(f"[bold red]Error:[/] {exc}")
+        err.print(f"[bold red]Error:[/] {_message(exc)}")
         return 1
 
     Console().print(_parts_table(manifest))
@@ -544,7 +564,7 @@ def _cmd_upload(args: argparse.Namespace) -> int:
         ValueError,
         OSError,
     ) as exc:
-        console.print(f"[bold red]Error:[/] {exc}")
+        console.print(f"[bold red]Error:[/] {_message(exc)}")
         return 1
     tagged = f", tagged {args.tag}" if args.tag else ""
     console.print(
@@ -572,7 +592,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
         ValueError,
         OSError,
     ) as exc:
-        console.print(f"[bold red]Error:[/] {exc}")
+        console.print(f"[bold red]Error:[/] {_message(exc)}")
         return 1
     changed = [
         field
@@ -610,7 +630,7 @@ def _cmd_tag(args: argparse.Namespace) -> int:
         TagError,
         ValueError,
     ) as exc:
-        console.print(f"[bold red]Error:[/] {exc}")
+        console.print(f"[bold red]Error:[/] {_message(exc)}")
         return 1
     console.print(
         f"[bold green]Done![/] {args.dataset_id}@{ref.revision} is tagged {ref.name}"

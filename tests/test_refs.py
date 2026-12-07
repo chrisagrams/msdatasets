@@ -158,9 +158,9 @@ def test_unknown_revision(server: FakeServer) -> None:
     [
         ("main", "main"),
         ("0123456789ab", "revision hash"),
-        ("a/b", "Invalid tag"),
-        ("", "Invalid tag"),
-        ("x" * 129, "Invalid tag"),
+        ("a/b", "pattern"),
+        ("", "at least 1"),
+        ("x" * 129, "at most 128"),
     ],
 )
 def test_invalid_tag_name(server: FakeServer, tag: str, match: str) -> None:
@@ -266,6 +266,28 @@ def test_cli_tag_taken(
     assert (
         f"Could not tag main as v0.9 in lab/ds: v0.9 already tags revision {OLD}" in err
     )
+
+
+@pytest.mark.parametrize(
+    ("tag", "message"),
+    [
+        ("main", "invalid tag 'main': main isn't a tag: it moves only by commits"),
+        ("a/b", "invalid tag 'a/b': String should match pattern"),
+    ],
+)
+def test_cli_tag_invalid_name_is_one_line(
+    tag: str,
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("MS_API_KEY", KEY)
+    monkeypatch.setenv("COLUMNS", "200")
+    assert main(["tag", "lab/ds", tag]) == 1
+    err = capsys.readouterr().err
+    assert message in err
+    assert "pydantic.dev" not in err
+    assert len(err.strip().splitlines()) == 1
 
 
 def test_cli_tag_without_key(capsys: pytest.CaptureFixture[str]) -> None:

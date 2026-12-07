@@ -16,36 +16,16 @@ Tagging and deleting need an admin API key (``api_key=`` or
 from __future__ import annotations
 
 import logging
-import re
 from urllib.parse import quote
 
 import httpx
 
 from msdatasets.config import api_endpoint, parse_dataset_name
 from msdatasets.exceptions import TagError
-from msdatasets.models import Ref
+from msdatasets.models import MAIN, Ref, TagRequest
 from msdatasets.utils import TIMEOUT, check, require_key, run_sync
 
 log = logging.getLogger("msdatasets")
-
-MAIN = "main"
-
-# What the server accepts as a tag name (``REF_PATTERN``, at most 128
-# characters), less what it reads as a revision hash (``REV_PATTERN``).
-_TAG_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,128}")
-_REV_PATTERN = re.compile(r"[0-9a-f]{12}")
-
-
-def check_tag_name(tag: str) -> None:
-    """Raise ``ValueError`` if the server would refuse *tag* as a tag name."""
-    if tag == MAIN:
-        raise ValueError("main isn't a tag: it moves only by commits")
-    if not _TAG_PATTERN.fullmatch(tag):
-        raise ValueError(
-            f"Invalid tag name {tag!r}: use 1 to 128 letters, digits, '.', '_' or '-'"
-        )
-    if _REV_PATTERN.fullmatch(tag):
-        raise ValueError(f"Invalid tag name {tag!r}: it would read as a revision hash")
 
 
 def _refs_url(name: str) -> str:
@@ -60,14 +40,14 @@ async def _get_refs(client: httpx.AsyncClient, name: str) -> list[Ref]:
 
 
 async def _put_tag(
-    client: httpx.AsyncClient, name: str, tag: str, revision: str, key: str
+    client: httpx.AsyncClient, name: str, request: TagRequest, key: str
 ) -> Ref:
     resp = await client.put(
-        f"{_refs_url(name)}/{quote(tag, safe='')}",
-        json={"revision": revision},
+        f"{_refs_url(name)}/{quote(request.tag, safe='')}",
+        json=request.model_dump(),
         headers={"Authorization": f"Bearer {key}"},
     )
-    check(resp, name, f"tag {revision} as {tag} in", TagError)
+    check(resp, name, f"tag {request.revision} as {request.tag} in", TagError)
     ref = Ref.model_validate(resp.json())
     log.info("Tagged %s@%s as %s", name, ref.revision, ref.name)
     return ref
@@ -120,12 +100,12 @@ async def async_tag_revision(
 ) -> Ref:
     """Async `tag_revision`.  *client* is used for the request."""
     parse_dataset_name(name)
-    check_tag_name(tag)
+    request = TagRequest(tag=tag, revision=revision)
     key = require_key(api_key)
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=TIMEOUT)
     try:
-        return await _put_tag(http, name, tag, revision, key)
+        return await _put_tag(http, name, request, key)
     finally:
         if owns_client:
             await http.aclose()
