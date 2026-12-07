@@ -27,6 +27,7 @@ def test_async_api_exported():
         "async_get_manifest",
         "async_load_dataset",
         "async_load_repo_dataset",
+        "async_update_dataset",
         "async_upload_dataset",
     ):
         assert name in msdatasets.__all__

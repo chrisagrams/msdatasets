@@ -117,6 +117,33 @@ Prints the new revision (`namespace/slug@rev`). Exit codes: `0` on
 success, `1` on a missing or rejected key, unknown dataset or namespace,
 invalid file or failed upload, `2` on argparse errors.
 
+### `msdatasets update`
+
+```
+msdatasets [-v | -vv] update <dataset_id>
+                             [--name TEXT]
+                             [--description TEXT]
+                             [--card FILE]
+```
+
+Changes the display name, description or card of an existing server
+dataset. Only the fields given are sent; the others keep their values.
+Needs an admin API key in `MS_API_KEY`, like `upload`.
+
+| Flag                 | Description                                              |
+|----------------------|----------------------------------------------------------|
+| `dataset_id`         | Dataset name, `namespace/slug` (these can't be changed)  |
+| `--name TEXT`        | New display name                                         |
+| `--description TEXT` | New description                                          |
+| `--card FILE`        | Markdown file with the new card                          |
+
+A new card replaces the dataset's license and tags, which the server reads
+from its YAML front matter. A card the server refuses (e.g. an unknown
+license or tag value) is reported with the server's reason, which names the
+field. Exit codes: `0` on success, `1` on a missing or rejected key,
+unknown dataset or refused change, `2` on argparse errors (including no
+field to change).
+
 ## Uploading
 
 Writes need an **admin API key** (`msd_…`). Keys are minted on the server
@@ -139,6 +166,13 @@ and created if need be, before any file is hashed or sent.
 ```bash
 msdatasets upload my-lab/new-dataset run_01.mszx --create \
     --name "New dataset" --description "Pilot runs" --card README.md
+```
+
+To change a dataset's name, description or card later, use
+`msdatasets update` (`update_dataset` in Python):
+
+```bash
+msdatasets update my-lab/new-dataset --card README.md
 ```
 
 An upload follows the server's upload-session flow: each file's SHA-256
@@ -409,6 +443,28 @@ print(rev.rev, rev.parent, rev.created_by)
 
 `async_upload_dataset` is the same, as a coroutine.
 
+### `update_dataset`
+
+Change an existing dataset's display name, description or card, and return
+the updated dataset as a `DatasetInfo` (with the `license` and `tags` the
+server read from the card's front matter):
+
+```python
+from msdatasets import update_dataset
+
+info = update_dataset(
+    "my-lab/my-dataset",
+    dataset_name=None,  # fields left as None keep their values
+    description="Pilot runs",
+    card_md=open("README.md").read(),
+    api_key=None,  # default: MS_API_KEY
+)
+print(info.license, info.tags)
+```
+
+At least one field must be given (`ValueError` otherwise).
+`async_update_dataset` is the same, as a coroutine.
+
 ### Async API and Jupyter
 
 The functions above start their own event loop, so they can't be called
@@ -424,6 +480,7 @@ variant that takes the same arguments:
 | `load_dataset`          | `async_load_dataset`          |
 | `load_repo_dataset`     | `async_load_repo_dataset`     |
 | `upload_dataset`        | `async_upload_dataset`        |
+| `update_dataset`        | `async_update_dataset`        |
 
 ```python
 from msdatasets import async_load_dataset
@@ -449,5 +506,6 @@ and `load_hf_dataset` don't use an event loop and work anywhere;
 - `AuthenticationError` — no API key, or the server rejected it (revoked,
   expired or wrong). Raised before any file data is sent; never contains
   the key.
-- `UploadError` — a transfer failed or the server refused the upload, with
-  the server's reason (e.g. which file's hash didn't match).
+- `UploadError` — a transfer failed or the server refused the upload or an
+  update, with the server's reason (e.g. which file's hash didn't match, or
+  which card field is invalid).

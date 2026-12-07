@@ -22,5 +22,6 @@ class AuthenticationError(Exception):
 
 
 class UploadError(Exception):
-    """Raised when an upload fails: a refused session, a failed transfer or
-    a refused commit. The message carries the server's explanation."""
+    """Raised when an upload or update fails: a refused session, a failed
+    transfer, a refused commit or a refused change to a dataset. The
+    message carries the server's explanation."""

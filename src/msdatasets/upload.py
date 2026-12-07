@@ -15,6 +15,9 @@ Follows the server's upload-session flow:
 If anything fails, or the upload is interrupted, before the commit
 succeeds, the session is aborted (``DELETE .../uploads/{upload_id}``).
 
+`update_dataset` changes an existing dataset's name, description or card
+(``PATCH /api/v1/datasets/{namespace}/{slug}``).
+
 Writes need an admin API key (``api_key=`` or ``MS_API_KEY``), sent as
 ``Authorization: Bearer msd_…``.  The key never appears in logs or error
 messages.
@@ -58,6 +61,8 @@ from msdatasets.exceptions import (
 )
 from msdatasets.models import (
     DatasetCreateRequest,
+    DatasetInfo,
+    DatasetUpdateRequest,
     Revision,
     UploadFileDeclaration,
     UploadSession,
@@ -207,6 +212,18 @@ class _RichUploadProgress:
             self._progress.update(task, description=f"[red]upload {name} (error)")
 
 
+def _require_key(api_key: str | None) -> str:
+    """The admin API key (*api_key* or ``MS_API_KEY``), or
+    `AuthenticationError` if there is none."""
+    key = get_api_key(api_key)
+    if key is None:
+        raise AuthenticationError(
+            "No API key: pass api_key= or set MS_API_KEY. Admin keys are "
+            "minted by the server's operator."
+        )
+    return key
+
+
 async def _abort(client: httpx.AsyncClient, url: str, headers: dict[str, str]) -> None:
     """Abort a session, best effort."""
     try:
@@ -285,12 +302,7 @@ async def async_upload_dataset(
     """Async `upload_dataset`.  *client* is used for every request, the
     file transfers included."""
     namespace, slug = parse_dataset_name(name)
-    key = get_api_key(api_key)
-    if key is None:
-        raise AuthenticationError(
-            "No API key: pass api_key= or set MS_API_KEY. Admin keys are "
-            "minted by the server's operator."
-        )
+    key = _require_key(api_key)
     entries = UploadFile.from_entries(files, split, config)
     headers = {"Authorization": f"Bearer {key}"}
     base = api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}")
@@ -466,3 +478,95 @@ def upload_dataset(
             ),
             "async_upload_dataset",
         )
+
+
+async def async_update_dataset(
+    name: str,
+    *,
+    dataset_name: str | None = None,
+    description: str | None = None,
+    card_md: str | None = None,
+    api_key: str | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> DatasetInfo:
+    """Async `update_dataset`.  *client* is used for the request."""
+    namespace, slug = parse_dataset_name(name)
+    changes = DatasetUpdateRequest(
+        name=dataset_name, description=description, card_md=card_md
+    ).model_dump(exclude_none=True)
+    if not changes:
+        raise ValueError(
+            "Nothing to update: give a name, a description or a card "
+            "(dataset_name=, description=, card_md=)."
+        )
+    key = _require_key(api_key)
+
+    owns_client = client is None
+    http = client or httpx.AsyncClient(timeout=_TIMEOUT)
+    try:
+        resp = await http.patch(
+            api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}"),
+            json=changes,
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        _check(resp, name, "update")
+        log.info("Updated %s: %s", name, ", ".join(changes))
+        return DatasetInfo.model_validate(resp.json())
+    finally:
+        if owns_client:
+            await http.aclose()
+
+
+def update_dataset(
+    name: str,
+    *,
+    dataset_name: str | None = None,
+    description: str | None = None,
+    card_md: str | None = None,
+    api_key: str | None = None,
+) -> DatasetInfo:
+    """Change the display name, description or card of the server dataset
+    *name*.
+
+    Only the fields given are sent; the others keep their values.  A new
+    card replaces the dataset's license and tags, which the server reads
+    from its YAML front matter.
+
+    Parameters
+    ----------
+    name:
+        Dataset name, ``namespace/slug``.  The namespace and slug can't be
+        changed.
+    dataset_name, description, card_md:
+        The new display name, description and Markdown card.  At least one
+        must be given.
+    api_key:
+        An admin API key (``msd_…``); defaults to ``MS_API_KEY``.
+
+    Returns the updated dataset as a `DatasetInfo`.
+
+    Raises
+    ------
+    AuthenticationError
+        No key, or the server rejected it.
+    DatasetNotFoundError
+        The dataset doesn't exist.
+    UploadError
+        The server refused the change, e.g. a card whose front matter has
+        an unknown license or tag value (the message names the field).
+    ValueError
+        No field to change was given, or *name* isn't ``namespace/slug``.
+
+    Can't be called while an event loop is running (as in Jupyter):
+    await `async_update_dataset` there.
+    """
+    return run_sync(
+        async_update_dataset(
+            name,
+            dataset_name=dataset_name,
+            description=description,
+            card_md=card_md,
+            api_key=api_key,
+        ),
+        "async_update_dataset",
+    )

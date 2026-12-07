@@ -175,6 +175,39 @@ class DatasetCreateRequest(BaseModel):
     items: list[dict[str, Any]] = []
 
 
+class DatasetUpdateRequest(BaseModel):
+    """Request body for changing a server dataset.
+
+    Fields left as None are not sent, so the server keeps their values.
+    """
+
+    name: str | None = None
+    description: str | None = None
+    card_md: str | None = None
+
+
+class DatasetTag(BaseModel):
+    """A tag of a server dataset, set by its card's front matter."""
+
+    kind: str
+    value: str
+
+
+class DatasetInfo(BaseModel):
+    """A server dataset's metadata, as `update_dataset` returns it."""
+
+    namespace: str
+    slug: str
+    full_name: str
+    name: str | None = None
+    description: str | None = None
+    license: str | None = None
+    tags: list[DatasetTag] = []
+    card_md: str = ""
+    # The ``rev`` that ``main`` points at; None before the first commit.
+    revision: str | None = None
+
+
 class UploadFileDeclaration(BaseModel):
     """A file declared when opening an upload session."""
 
