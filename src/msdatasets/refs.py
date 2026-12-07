@@ -33,35 +33,17 @@ def _refs_url(name: str) -> str:
     return api_endpoint(f"/datasets/{quote(namespace)}/{quote(slug)}/refs")
 
 
-async def _get_refs(client: httpx.AsyncClient, name: str) -> list[Ref]:
-    resp = await client.get(_refs_url(name))
-    check(resp, name, "list the refs of")
-    return [Ref.model_validate(r) for r in resp.json()]
-
-
-async def _put_tag(
-    client: httpx.AsyncClient, name: str, request: TagRequest, key: str
-) -> Ref:
-    resp = await client.put(
-        f"{_refs_url(name)}/{quote(request.tag, safe='')}",
-        json=request.model_dump(),
-        headers={"Authorization": f"Bearer {key}"},
-    )
-    check(resp, name, f"tag {request.revision} as {request.tag} in", TagError)
-    ref = Ref.model_validate(resp.json())
-    log.info("Tagged %s@%s as %s", name, ref.revision, ref.name)
-    return ref
-
-
 async def async_list_refs(
     name: str, *, client: httpx.AsyncClient | None = None
 ) -> list[Ref]:
     """Async `list_refs`.  *client* is used for the request."""
-    parse_dataset_name(name)
+    url = _refs_url(name)
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=TIMEOUT)
     try:
-        return await _get_refs(http, name)
+        resp = await http.get(url)
+        check(resp, name, "list the refs of")
+        return [Ref.model_validate(r) for r in resp.json()]
     finally:
         if owns_client:
             await http.aclose()
@@ -99,13 +81,21 @@ async def async_tag_revision(
     client: httpx.AsyncClient | None = None,
 ) -> Ref:
     """Async `tag_revision`.  *client* is used for the request."""
-    parse_dataset_name(name)
+    url = _refs_url(name)
     request = TagRequest(tag=tag, revision=revision)
     key = require_key(api_key)
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=TIMEOUT)
     try:
-        return await _put_tag(http, name, request, key)
+        resp = await http.put(
+            f"{url}/{quote(request.tag, safe='')}",
+            json=request.model_dump(),
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        check(resp, name, f"tag {revision} as {tag} in", TagError)
+        ref = Ref.model_validate(resp.json())
+        log.info("Tagged %s@%s as %s", name, ref.revision, ref.name)
+        return ref
     finally:
         if owns_client:
             await http.aclose()
@@ -166,7 +156,7 @@ async def async_delete_tag(
     client: httpx.AsyncClient | None = None,
 ) -> None:
     """Async `delete_tag`.  *client* is used for the request."""
-    parse_dataset_name(name)
+    url = _refs_url(name)
     if tag == MAIN:
         raise ValueError("main can't be deleted")
     key = require_key(api_key)
@@ -174,7 +164,7 @@ async def async_delete_tag(
     http = client or httpx.AsyncClient(timeout=TIMEOUT)
     try:
         resp = await http.delete(
-            f"{_refs_url(name)}/{quote(tag, safe='')}",
+            f"{url}/{quote(tag, safe='')}",
             headers={"Authorization": f"Bearer {key}"},
         )
         check(resp, name, f"delete tag {tag} of", TagError)
