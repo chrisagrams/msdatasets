@@ -1,6 +1,6 @@
 """A unified dataset framework for mass spectrometry."""
 
-__version__ = "0.2.0"  # x-release-please-version
+__version__ = "0.2.1"  # x-release-please-version
 
 from msdatasets.download import (
     async_download_dataset,

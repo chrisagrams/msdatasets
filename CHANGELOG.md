@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.1](https://github.com/chrisagrams/msdatasets/compare/v0.2.0...v0.2.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* update an existing dataset's name, description and card from the client ([#60](https://github.com/chrisagrams/msdatasets/issues/60)) ([18ccd51](https://github.com/chrisagrams/msdatasets/commit/18ccd514c9c14f065d228bc5faa4c7794490721c))
+
+
+### Dependencies
+
+* bump the ms-packages group with 2 updates ([#57](https://github.com/chrisagrams/msdatasets/issues/57)) ([a711894](https://github.com/chrisagrams/msdatasets/commit/a71189446b2f7ce1001bad1032d9f6b8859e3431))
+* bump zensical from 0.1.4 to 0.1.5 in the production-dependencies group ([#58](https://github.com/chrisagrams/msdatasets/issues/58)) ([5c2ccd3](https://github.com/chrisagrams/msdatasets/commit/5c2ccd3e4b39ab27cfb9e7c4700ae98618b14ef3))
+
 ## [0.2.0](https://github.com/chrisagrams/msdatasets/compare/v0.1.3...v0.2.0) (2026-12-03)
 
 
