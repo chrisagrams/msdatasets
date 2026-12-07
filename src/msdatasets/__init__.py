@@ -25,17 +25,24 @@ from msdatasets.exceptions import (
 from msdatasets.hf import download_hf_dataset, load_hf_dataset
 from msdatasets.models import (
     Dataset,
+    DatasetInfo,
     DatasetPart,
     Manifest,
     PartMember,
     RepoSource,
     Revision,
 )
-from msdatasets.upload import async_upload_dataset, upload_dataset
+from msdatasets.upload import (
+    async_update_dataset,
+    async_upload_dataset,
+    update_dataset,
+    upload_dataset,
+)
 
 __all__ = [
     "AuthenticationError",
     "Dataset",
+    "DatasetInfo",
     "DatasetNotFoundError",
     "DatasetPart",
     "DownloadError",
@@ -50,6 +57,7 @@ __all__ = [
     "async_get_manifest",
     "async_load_dataset",
     "async_load_repo_dataset",
+    "async_update_dataset",
     "async_upload_dataset",
     "download_dataset",
     "download_hf_dataset",
@@ -58,6 +66,7 @@ __all__ = [
     "load_dataset",
     "load_hf_dataset",
     "load_repo_dataset",
+    "update_dataset",
     "upload_dataset",
     "verify_part",
     "__version__",

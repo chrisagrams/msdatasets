@@ -94,6 +94,7 @@ if it doesn't exist yet; its namespace must exist:
 export MS_API_KEY=msd_...
 msdatasets upload my-lab/my-dataset run_01.mszx run_02.mszx -m "Add runs"
 msdatasets upload my-lab/new-dataset run_01.mszx --create --name "New dataset"
+msdatasets update my-lab/new-dataset --description "Pilot runs" --card README.md
 ```
 
 ```python

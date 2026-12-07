@@ -27,7 +27,7 @@ from msdatasets.exceptions import (
 )
 from msdatasets.hf import download_hf_dataset
 from msdatasets.models import Manifest
-from msdatasets.upload import DEFAULT_SPLIT, upload_dataset
+from msdatasets.upload import DEFAULT_SPLIT, update_dataset, upload_dataset
 
 _MEMBER_HELP = (
     "Only this member (run) of the archives: NAME (with or without .msz) or "
@@ -245,6 +245,39 @@ def main(argv: list[str] | None = None) -> int:
         help="Disable the progress bars",
     )
 
+    update_parser = subparsers.add_parser(
+        "update",
+        help="Change a server dataset's name, description or card",
+        description=(
+            "Change the display name, description or card of a server "
+            "dataset. Only the fields given change. Needs an admin API key "
+            "in MS_API_KEY (ask the server's operator)."
+        ),
+    )
+    update_parser.add_argument(
+        "dataset_id", help="Dataset name, e.g. 'my-lab/my-dataset'"
+    )
+    update_parser.add_argument(
+        "--name",
+        dest="dataset_name",
+        default=None,
+        metavar="TEXT",
+        help="New display name",
+    )
+    update_parser.add_argument(
+        "--description", default=None, metavar="TEXT", help="New description"
+    )
+    update_parser.add_argument(
+        "--card",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help=(
+            "Markdown file with the new card; its front matter sets the "
+            "license and tags"
+        ),
+    )
+
     args = parser.parse_args(argv)
 
     _configure_logging(args.verbose)
@@ -257,6 +290,12 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_download(args)
     if args.command == "upload":
         return _cmd_upload(args)
+    if args.command == "update":
+        if args.dataset_name is None and args.description is None and args.card is None:
+            update_parser.error(
+                "nothing to update: give --name, --description or --card"
+            )
+        return _cmd_update(args)
     if args.command == "ls":
         return _cmd_ls(args)
 
@@ -462,6 +501,41 @@ def _cmd_upload(args: argparse.Namespace) -> int:
     console.print(
         f"[bold green]Done![/] {args.dataset_id}@{revision.rev}: "
         f"{len(args.files)} file(s) committed"
+    )
+    return 0
+
+
+def _cmd_update(args: argparse.Namespace) -> int:
+    """Handle the ``update`` subcommand."""
+    console = Console(stderr=True)
+    try:
+        card_md = args.card.read_text(encoding="utf-8") if args.card else None
+        dataset = update_dataset(
+            args.dataset_id,
+            dataset_name=args.dataset_name,
+            description=args.description,
+            card_md=card_md,
+        )
+    except (
+        AuthenticationError,
+        DatasetNotFoundError,
+        UploadError,
+        ValueError,
+        OSError,
+    ) as exc:
+        console.print(f"[bold red]Error:[/] {exc}")
+        return 1
+    changed = [
+        field
+        for field, value in (
+            ("name", args.dataset_name),
+            ("description", args.description),
+            ("card", args.card),
+        )
+        if value is not None
+    ]
+    console.print(
+        f"[bold green]Done![/] {dataset.full_name}: updated {', '.join(changed)}"
     )
     return 0
 
